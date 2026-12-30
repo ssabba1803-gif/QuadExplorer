@@ -184,7 +184,7 @@ public static class PathUtil
     /// <summary>"이름 (2).확장자" 식으로 겹치지 않는 경로를 만든다.</summary>
     public static string MakeUniquePath(string directory, string name, bool isDirectory, Func<string, bool>? exists = null)
     {
-        exists ??= p => File.Exists(p) || Directory.Exists(p);
+        exists ??= p => FileExists(p) || DirExists(p);
         string candidate = Path.Combine(directory, name);
         if (!exists(candidate)) return candidate;
         string stem = isDirectory ? name : Path.GetFileNameWithoutExtension(name);
@@ -200,7 +200,7 @@ public static class PathUtil
     /// <summary>탐색기처럼 같은 폴더에 복사할 때 "이름 - 복사본" 경로를 만든다.</summary>
     public static string MakeCopyPath(string directory, string name, bool isDirectory, Func<string, bool>? exists = null)
     {
-        exists ??= p => File.Exists(p) || Directory.Exists(p);
+        exists ??= p => FileExists(p) || DirExists(p);
         string stem = isDirectory ? name : Path.GetFileNameWithoutExtension(name);
         string ext = isDirectory ? string.Empty : Path.GetExtension(name);
         string first = Path.Combine(directory, $"{stem} - 복사본{ext}");

@@ -50,7 +50,8 @@ public sealed class FileSystemService
 
     private EnumerationOptions CreateOptions() => new()
     {
-        IgnoreInaccessible = true,
+        // false: 접근이 거부된 폴더를 "빈 폴더"로 보여 주지 않고 오류로 알린다(비재귀 목록이라 항목 단위 거부는 없음).
+        IgnoreInaccessible = false,
         RecurseSubdirectories = false,
         ReturnSpecialDirectories = false,
         AttributesToSkip = ShowHidden ? 0 : (FileAttributes.Hidden | FileAttributes.System),
@@ -251,6 +252,7 @@ public sealed class FileSystemService
     {
         string? error = PathUtil.ValidateName(newName);
         if (error != null) throw new ArgumentException(error);
+        path = PathUtil.Normalize(path);
         string parent = Path.GetDirectoryName(path) ?? throw new IOException("상위 폴더를 확인할 수 없습니다.");
         string target = Path.Combine(parent, newName);
         if (string.Equals(path, target, StringComparison.Ordinal)) return target;

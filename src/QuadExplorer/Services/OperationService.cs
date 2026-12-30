@@ -287,11 +287,11 @@ public sealed class OperationService
                 st.DoneItems++;
                 return;
             }
-            target = PathUtil.MakeCopyPath(destDir, name, srcIsDir);
+            target = PathUtil.ToIo(PathUtil.MakeCopyPath(destDir, name, srcIsDir));
         }
         else
         {
-            target = Path.Combine(destDir, name);
+            target = PathUtil.ToIo(Path.Combine(destDir, name));
         }
 
         if (isMove && PathUtil.IsSameVolume(src, destDir))
@@ -371,7 +371,7 @@ public sealed class OperationService
             foreach (FileSystemInfo fsi in children)
             {
                 st.Ct.ThrowIfCancellationRequested();
-                string dst = Path.Combine(dstDir, fsi.Name);
+                string dst = PathUtil.ToIo(Path.Combine(dstDir, fsi.Name));
                 try
                 {
                     if ((fsi.Attributes & FileAttributes.Directory) != 0)
@@ -440,7 +440,7 @@ public sealed class OperationService
             case ConflictAction.Overwrite:
                 return target;
             case ConflictAction.KeepBoth:
-                return PathUtil.MakeUniquePath(Path.GetDirectoryName(target)!, Path.GetFileName(target), false);
+                return PathUtil.ToIo(PathUtil.MakeUniquePath(Path.GetDirectoryName(target)!, Path.GetFileName(target), false));
             case ConflictAction.Skip:
                 st.Result.SkippedItems++;
                 return null;
@@ -643,7 +643,7 @@ public sealed class OperationService
             foreach (FileSystemInfo fsi in children)
             {
                 st.Ct.ThrowIfCancellationRequested();
-                string dst = Path.Combine(dstDir, fsi.Name);
+                string dst = PathUtil.ToIo(Path.Combine(dstDir, fsi.Name));
                 if ((fsi.Attributes & FileAttributes.Directory) != 0)
                 {
                     if ((fsi.Attributes & FileAttributes.ReparsePoint) != 0)
