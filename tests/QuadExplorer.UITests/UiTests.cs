@@ -969,6 +969,27 @@ public sealed class UiTests
             Assert.True(AppSession.PathEq(s.Location(3), favB), "패널 3은 favB 그대로: " + s.Location(3));
 
             // 폴더 트리 맨 위 빠른 접근: 실제로 존재하는 표준 폴더만 붙고, 누르면 활성 패널에서 열린다.
+            // (활성 패널을 따라 트리가 깊은 경로로 스크롤되어 있으므로 노드를 먼저 보이게 스크롤한다.
+            //  가상화된 트리에서는 화면 밖 노드의 위치를 믿을 수 없다.)
+            AutomationElement QuickNode(string label)
+            {
+                AutomationElement? el = Poll.Value(() => s.Main.FindFirstDescendant(s.Cf.ByControlType(ControlType.TreeItem).And(s.Cf.ByName(label))), AppSession.Short);
+                if (el == null) throw new InvalidOperationException($"트리 노드 '{label}' 없음");
+                if (el.Patterns.ScrollItem.IsSupported)
+                {
+                    el.Patterns.ScrollItem.Pattern.ScrollIntoView();
+                    Thread.Sleep(300);
+                    el = Poll.Value(() => s.Main.FindFirstDescendant(s.Cf.ByControlType(ControlType.TreeItem).And(s.Cf.ByName(label))), AppSession.Short) ?? el;
+                }
+                else
+                {
+                    // ScrollItem을 지원하지 않으면 포커스로 컨테이너를 실현·스크롤한다.
+                    try { el.Focus(); } catch (Exception) { }
+                    Thread.Sleep(300);
+                    el = Poll.Value(() => s.Main.FindFirstDescendant(s.Cf.ByControlType(ControlType.TreeItem).And(s.Cf.ByName(label))), AppSession.Short) ?? el;
+                }
+                return el;
+            }
             (string Label, string Path)[] quick =
             {
                 ("바탕 화면", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)),
@@ -978,9 +999,22 @@ public sealed class UiTests
             {
                 _out.WriteLine($"빠른 접근 확인: {label} = {path} (exists={Directory.Exists(path)})");
                 if (!Directory.Exists(path)) continue;
-                AutomationElement node = ByName(label);
+                AutomationElement node = QuickNode(label);
+                s.Foreground();
                 s.Click(node);
-                Poll.Until(() => AppSession.PathEq(s.Location(1), path), AppSession.Long, $"트리 '{label}' → 패널 1: {s.Location(1)}");
+                try
+                {
+                    Poll.Until(() => AppSession.PathEq(s.Location(1), path), AppSession.Short, $"트리 '{label}' → 패널 1");
+                }
+                catch (TimeoutException)
+                {
+                    // 스크롤 직후 클릭이 빗나갔을 수 있으므로 한 번 더 누른다.
+                    _out.WriteLine($"트리 '{label}' 다시 클릭");
+                    node = QuickNode(label);
+                    s.Foreground();
+                    s.Click(node);
+                    Poll.Until(() => AppSession.PathEq(s.Location(1), path), AppSession.Long, $"트리 '{label}' → 패널 1: {s.Location(1)}");
+                }
             }
         }, "favpanel");
     }
