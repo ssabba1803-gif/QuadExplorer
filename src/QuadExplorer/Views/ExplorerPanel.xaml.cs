@@ -271,6 +271,12 @@ public partial class ExplorerPanel : UserControl
             _compareList = null;
         }
         if (_compareList == null) ShowItems(_items);
+        if (AppOptions.Current.IsTestProfile)
+        {
+            int shown = _items.Count;
+            int panel = Index + 1;
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, () => AppDebug.LogMemory($"listed panel{panel}: {shown} items"));
+        }
         ShowOverlay(listing.Error != null ? "이 폴더에 접근할 수 없습니다.\n" + listing.Error : (_items.Count == 0 ? "빈 폴더입니다." : null));
 
         if (keepSelection != null && keepSelection.Count > 0) SelectByPaths(keepSelection);

@@ -12,6 +12,20 @@ public static class AppDebug
 {
     private static readonly object Gate = new();
 
+    /// <summary>테스트 프로필에서만: 메시지와 함께 관리 힙·개인 바이트·작업 집합을 기록한다.</summary>
+    public static void LogMemory(string message)
+    {
+        if (!AppOptions.Current.IsTestProfile) return;
+        try
+        {
+            using var p = System.Diagnostics.Process.GetCurrentProcess();
+            Log($"{message} | managed={GC.GetTotalMemory(false) / 1048576} MB private={p.PrivateMemorySize64 / 1048576} MB ws={p.WorkingSet64 / 1048576} MB");
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     public static void Log(string message)
     {
         if (!AppOptions.Current.IsTestProfile) return;

@@ -281,12 +281,8 @@ public sealed class UiTests
             if (!moved)
             {
                 string dbg = File.Exists(Path.Combine(s.Profile, "debug.log")) ? File.ReadAllText(Path.Combine(s.Profile, "debug.log")) : string.Empty;
-                bool started = dbg.Contains("drag start");
-                bool dropped = dbg.Contains("drop on");
-                _out.WriteLine("debug.log:\n" + dbg);
                 try { File.WriteAllText(Path.Combine(AppSession.ArtifactDir, "dragdrop_debug.log"), dbg); } catch (Exception) { }
-                // 앱은 드래그를 시작했지만 OLE 드래그 루프가 대상에 닿기 전에 곧바로 끝남(버튼이 떼어진 것으로 판단) → 주입된 마우스 입력의 한계
-                Skip.If(started && !dropped, "러너에서 SendInput으로 주입한 마우스 입력을 OLE DoDragDrop 루프가 '버튼 떼어짐'으로 보고 즉시 끝냄(앱의 드래그 시작은 확인됨). 실제 마우스로 수동 확인 필요.");
+                _out.WriteLine("debug.log:\n" + dbg);
             }
             Assert.True(moved, "드래그 앤 드롭으로 파일이 옮겨지지 않았습니다");
             Assert.False(File.Exists(Path.Combine(left, "drag-me.txt")), "같은 볼륨이면 이동");
@@ -299,6 +295,8 @@ public sealed class UiTests
             var t3 = s.List(3).BoundingRectangle;
             Drag(folderRow, new System.Drawing.Point(t3.Left + t3.Width / 2, t3.Top + t3.Height * 2 / 3));
             Thread.Sleep(1500);
+            string dbg2 = File.Exists(Path.Combine(s.Profile, "debug.log")) ? File.ReadAllText(Path.Combine(s.Profile, "debug.log")) : string.Empty;
+            Assert.True(dbg2.Contains("drag start panel1: " + Path.Combine(left, "folderA")), "두 번째 드래그가 실제로 시작되어야 거부를 검증한 것임");
             Assert.True(Directory.Exists(Path.Combine(left, "folderA", "child")), "원본 폴더가 그대로 있어야 함");
             Assert.False(Directory.Exists(Path.Combine(left, "folderA", "child", "folderA")), "자기 하위로 복사/이동되면 안 됨");
             Assert.Null(s.FindDialog());
@@ -610,6 +608,62 @@ public sealed class UiTests
             _out.WriteLine($"작업 집합 {proc.WorkingSet64 / 1024 / 1024} MB, 개인 바이트 {proc.PrivateMemorySize64 / 1024 / 1024} MB (50k 폴더 열림)");
             s.Screenshot("bigfolder");
         }, "bigfolder");
+    }
+
+    // 22. 메모리: 50,000개 폴더를 UI 자동화로 행을 훑지 않고 열었을 때 앱이 직접 잰 값(UIA 비용 제외)
+    [SkippableFact]
+    public void T22_Memory_50kFolder_WithoutUiaTraversal()
+    {
+        const int count = 50000;
+        string MemLine(AppSession s, string marker)
+        {
+            string log = Path.Combine(s.Profile, "debug.log");
+            string? line = null;
+            Poll.Until(() =>
+            {
+                line = File.Exists(log) ? File.ReadAllLines(log).LastOrDefault(l => l.Contains(marker)) : null;
+                return line != null;
+            }, TimeSpan.FromSeconds(90), "debug.log: " + marker);
+            return line!;
+        }
+        static int Mb(string line, string key)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(line, key + @"=(\d+) MB");
+            return m.Success ? int.Parse(m.Groups[1].Value) : -1;
+        }
+
+        // 기준선: 네 패널 모두 작은 폴더
+        int basePrivate;
+        using (var b = AppSession.Start("mem_base", _out, d => Touch(Path.Combine(d, "small", "s.txt")), panelPathsFromData: d => Dirs(d, "small", "small", "small", "small")))
+        {
+            MemLine(b, "listed panel1: 1 items");
+            Thread.Sleep(3000);
+            string line = MemLine(b, "listed panel");
+            basePrivate = Mb(line, "private");
+            _out.WriteLine("기준선(작은 폴더 4개): " + line);
+        }
+
+        using var s = AppSession.Start("mem_big", _out, d =>
+        {
+            string big = Path.Combine(d, "big");
+            Directory.CreateDirectory(big);
+            for (int i = 0; i < count; i++) File.Create(Path.Combine(big, $"file_{i:D6}.dat")).Dispose();
+            Touch(Path.Combine(d, "small", "s.txt"));
+        }, panelPathsFromData: d => Dirs(d, "big", "small", "small", "small"));
+        Run(s, () =>
+        {
+            MemLine(s, $"listed panel1: {count} items");
+            Thread.Sleep(3000);
+            using var proc = Process.GetProcessById(s.App.ProcessId);
+            proc.Refresh();
+            string line = MemLine(s, $"listed panel1: {count} items");
+            int bigPrivate = Mb(line, "private");
+            _out.WriteLine("50k 폴더: " + line);
+            _out.WriteLine($"3초 뒤 프로세스: 개인 바이트 {proc.PrivateMemorySize64 / 1048576} MB, 작업 집합 {proc.WorkingSet64 / 1048576} MB");
+            _out.WriteLine($"50k 폴더로 늘어난 개인 바이트 ≈ {bigPrivate - basePrivate} MB (기준 {basePrivate} MB)");
+            Assert.True(bigPrivate > 0 && basePrivate > 0, "메모리 기록을 읽지 못함");
+            Assert.True(bigPrivate - basePrivate < 200, $"50,000개 폴더로 개인 바이트가 {bigPrivate - basePrivate} MB 늘어남(200MB 미만이어야 함)");
+        }, "memory");
     }
 
     // 15. 긴 경로(>260), 유니코드/이모지/한글/앞뒤 공백·점 이름
