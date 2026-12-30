@@ -535,7 +535,10 @@ public sealed class UiTests
 
     private static void PressF8()
     {
+        // 누르고 반드시 뗀다. 떼지 않으면 다음 누름이 '자동 반복'으로 취급되어 MOD_NOREPEAT 단축키가 오지 않는다.
         Keyboard.Press(VirtualKeyShort.F8);
+        Thread.Sleep(60);
+        Keyboard.Release(VirtualKeyShort.F8);
         Thread.Sleep(150);
     }
 
