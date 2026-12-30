@@ -965,7 +965,8 @@ public partial class MainWindow : Window
             _hotkeyReset.Tick += (_, _) =>
             {
                 bool down = (NativeMethods.GetAsyncKeyState((int)NativeMethods.VK_F8) & 0x8000) != 0;
-                if (down && DateTime.UtcNow - _hotkeyResetStarted < TimeSpan.FromSeconds(10)) return;
+                // 키를 떼면 바로, 떼어진 것이 확인되지 않아도 1.5초 뒤에는 다시 등록한다.
+                if (down && DateTime.UtcNow - _hotkeyResetStarted < TimeSpan.FromSeconds(1.5)) return;
                 _hotkeyReset.Stop();
                 if (!_hotkeyRegistered) return;
                 NativeMethods.UnregisterHotKey(_hwnd, HotkeyId);
