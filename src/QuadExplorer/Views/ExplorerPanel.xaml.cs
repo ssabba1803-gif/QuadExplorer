@@ -215,7 +215,9 @@ public partial class ExplorerPanel : UserControl
         }
         if (version != _loadVersion) return false;
 
-        bool exists = SafeDirectoryExists(path);
+        // 목록을 읽었으면 존재가 확인된 것. 실패했을 때만 백그라운드에서 존재 여부를 확인한다(끊긴 네트워크 경로에서 UI가 멈추지 않게).
+        bool exists = listing.Error == null || await Task.Run(() => SafeDirectoryExists(path)).ConfigureAwait(true);
+        if (version != _loadVersion) return false;
         if (listing.Error != null && !exists)
         {
             switch (mode)

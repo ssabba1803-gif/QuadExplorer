@@ -774,6 +774,78 @@ public sealed class UiTests
         t.Join(5000);
     }
 
+    // 20. 최초 색인 중 강제 종료 → 다시 실행하면 이어서 완료
+    [SkippableFact]
+    public void T20_IndexerKilledMidRun_ResumesAfterRestart()
+    {
+        using var s = AppSession.Start("killindex", _out, d =>
+        {
+            for (int dir = 0; dir < 300; dir++)
+            {
+                string p = Path.Combine(d, $"dir{dir:D3}");
+                Directory.CreateDirectory(p);
+                for (int f = 0; f < 200; f++) File.Create(Path.Combine(p, $"deepfile_{dir:D3}_{f:D3}.dat")).Dispose();
+            }
+        }, useSearchRoot: true);
+        Run(s, () =>
+        {
+            string first = string.Empty;
+            bool sawIndexing = Wait(() => (first = s.IndexStatus()).Contains("최초 색인"), 20000);
+            _out.WriteLine("상태: " + first);
+            Skip.If(!sawIndexing && s.IndexStatus().Contains("색인 완료"), "6만 개 색인이 상태 확인 전에 끝나 중간 종료를 시험할 수 없음");
+            Assert.True(sawIndexing, "최초 색인 상태가 보이지 않음: " + s.IndexStatus());
+            Thread.Sleep(300);
+            s.App.Kill();
+            Poll.Until(() => s.App.HasExited, AppSession.Short, "강제 종료");
+            _out.WriteLine("색인 도중 강제 종료함");
+            s.Relaunch(waitPanels: true);
+            Poll.Until(() => s.IndexStatus().Contains("색인 완료"), TimeSpan.FromSeconds(120), "재시작 후 색인 완료: " + s.IndexStatus());
+            s.Foreground();
+            AutomationElement box = s.Main.FindFirstDescendant(s.Cf.ByAutomationId("SearchBox"));
+            foreach (string q in new[] { "deepfile_000_000", "deepfile_299_199", "deepfile_150_100" })
+            {
+                box.AsTextBox().Text = q;
+                Poll.Until(() => s.Names(1).Contains(q + ".dat"), AppSession.Long, "재개 후 검색 " + q + ": " + string.Join(",", s.Names(1).Take(5)));
+            }
+            box.AsTextBox().Text = "deepfile_";
+            Poll.Until(() => s.Footer(1).Contains("50,000개 이상"), AppSession.Long, "결과 수 상한 표시: " + s.Footer(1));
+        }, "killindex");
+    }
+
+    // 21. 서로 다른 폴더의 검색 결과를 함께 선택 → 셸 메뉴 대신 앱 자체(대체) 메뉴
+    [SkippableFact]
+    public void T21_FallbackContextMenu_ForMixedFolderSearchResults()
+    {
+        using var s = AppSession.Start("fallbackmenu", _out, d =>
+        {
+            Touch(Path.Combine(d, "a", "mixmatch_one.txt"));
+            Touch(Path.Combine(d, "b", "mixmatch_two.txt"));
+        }, useSearchRoot: true);
+        Run(s, () =>
+        {
+            Poll.Until(() => s.IndexStatus().Contains("색인 완료"), TimeSpan.FromSeconds(60), "색인 완료");
+            s.Foreground();
+            AutomationElement box = s.Main.FindFirstDescendant(s.Cf.ByAutomationId("SearchBox"));
+            box.AsTextBox().Text = "mixmatch";
+            Poll.Until(() => s.Names(1).Count == 2, AppSession.Long, "결과 2개: " + string.Join(",", s.Names(1)));
+            s.FocusList(1);
+            s.Select(1, "mixmatch_one.txt");
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_A);
+            Poll.Until(() => s.Footer(1).Contains("2개 선택"), AppSession.Short, "2개 선택: " + s.Footer(1));
+            s.Press(VirtualKeyShort.SHIFT, VirtualKeyShort.F10);
+            AutomationElement? loc = Poll.Value(() => s.Automation.GetDesktop().FindAllDescendants(s.Cf.ByControlType(ControlType.MenuItem))
+                .FirstOrDefault(m => m.Name.StartsWith("파일 위치 열기")), AppSession.Long);
+            Assert.NotNull(loc);
+            var names = s.Automation.GetDesktop().FindAllDescendants(s.Cf.ByControlType(ControlType.MenuItem)).Select(m => m.Name).ToList();
+            _out.WriteLine("대체 메뉴: " + string.Join(" | ", names));
+            Assert.Contains(names, n => n.StartsWith("속성"));
+            s.Screenshot("fallback_menu");
+            s.Click(loc!);
+            // 파일 위치 열기 → 활성 패널(패널 1)이 a 폴더로 가고 파일 선택
+            Poll.Until(() => AppSession.PathEq(s.Location(1), Path.Combine(s.Data, "a")), AppSession.Long, "파일 위치 열기: " + s.Location(1));
+        }, "fallbackmenu");
+    }
+
     // 17. 손상된 settings.json / index.db로 시작
     [SkippableFact]
     public void T17_CorruptSettingsAndDatabase_Recover()
