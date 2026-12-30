@@ -917,7 +917,9 @@ public partial class MainWindow : Window
                 case NativeMethods.WM_HOTKEY:
                     if (wParam.ToInt32() == HotkeyId)
                     {
+                        AppDebug.Log("WM_HOTKEY");
                         ToggleVisibility();
+                        ArmHotkeyReset();
                         handled = true;
                     }
                     break;
@@ -945,6 +947,35 @@ public partial class MainWindow : Window
             // 창 프로시저에서 예외가 나가면 프로세스가 종료될 수 있으므로 삼킨다.
         }
         return IntPtr.Zero;
+    }
+
+    private DispatcherTimer? _hotkeyReset;
+    private DateTime _hotkeyResetStarted;
+
+    /// <summary>
+    /// F8을 뗀 뒤 단축키를 다시 등록한다. 창을 숨기는 사이에 키 떼기가 단축키 상태에 반영되지 않으면
+    /// MOD_NOREPEAT 때문에 다음 F8이 무시되는 경우가 있어(Windows CI에서 재현), 키가 올라간 것을 확인하고 상태를 초기화한다.
+    /// </summary>
+    private void ArmHotkeyReset()
+    {
+        if (!_hotkeyRegistered || _hwnd == IntPtr.Zero) return;
+        if (_hotkeyReset == null)
+        {
+            _hotkeyReset = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
+            _hotkeyReset.Tick += (_, _) =>
+            {
+                bool down = (NativeMethods.GetAsyncKeyState((int)NativeMethods.VK_F8) & 0x8000) != 0;
+                if (down && DateTime.UtcNow - _hotkeyResetStarted < TimeSpan.FromSeconds(10)) return;
+                _hotkeyReset.Stop();
+                if (!_hotkeyRegistered) return;
+                NativeMethods.UnregisterHotKey(_hwnd, HotkeyId);
+                _hotkeyRegistered = NativeMethods.RegisterHotKey(_hwnd, HotkeyId, NativeMethods.MOD_NOREPEAT, NativeMethods.VK_F8);
+                AppDebug.Log("hotkey re-registered: " + _hotkeyRegistered);
+            };
+        }
+        _hotkeyResetStarted = DateTime.UtcNow;
+        _hotkeyReset.Stop();
+        _hotkeyReset.Start();
     }
 
     private bool IsOverMaxButton(IntPtr lParam)

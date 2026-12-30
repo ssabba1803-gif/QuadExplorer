@@ -72,9 +72,7 @@ internal static class ClipboardHelper
     /// <summary>데이터 객체에서 파일 목록과 Preferred DropEffect(이동 여부)를 읽는다.</summary>
     public static (string[] files, bool move) ReadFileData(IDataObject data, bool? defaultMove)
     {
-        string[] files = Array.Empty<string>();
-        if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] arr)
-            files = arr.Where(f => !string.IsNullOrWhiteSpace(f)).ToArray();
+        string[] files = GetFileDrop(data);
         bool move = defaultMove ?? false;
         try
         {
@@ -95,6 +93,73 @@ internal static class ClipboardHelper
         }
         return (files, move);
     }
+
+    /// <summary>
+    /// FileDrop(CF_HDROP) 경로 목록. WPF의 변환은 경로를 MAX_PATH(260자)에서 잘라 버리므로 먼저 DragQueryFileW로
+    /// 길이를 물어 직접 읽고, 안 되면 WPF 방식으로 읽는다.
+    /// </summary>
+    public static string[] GetFileDrop(IDataObject data)
+    {
+        try
+        {
+            string[]? native = ReadHDropNative(data);
+            if (native != null && native.Length > 0) return native;
+        }
+        catch (Exception)
+        {
+        }
+        try
+        {
+            if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] arr)
+                return arr.Where(f => !string.IsNullOrWhiteSpace(f)).ToArray();
+        }
+        catch (Exception)
+        {
+        }
+        return Array.Empty<string>();
+    }
+
+    private static string[]? ReadHDropNative(object data)
+    {
+        if (!OperatingSystem.IsWindows() || data is not System.Runtime.InteropServices.ComTypes.IDataObject com) return null;
+        var fmt = new System.Runtime.InteropServices.ComTypes.FORMATETC
+        {
+            cfFormat = 15, // CF_HDROP
+            ptd = IntPtr.Zero,
+            dwAspect = System.Runtime.InteropServices.ComTypes.DVASPECT.DVASPECT_CONTENT,
+            lindex = -1,
+            tymed = System.Runtime.InteropServices.ComTypes.TYMED.TYMED_HGLOBAL,
+        };
+        if (com.QueryGetData(ref fmt) != 0) return null;
+        com.GetData(ref fmt, out System.Runtime.InteropServices.ComTypes.STGMEDIUM medium);
+        try
+        {
+            IntPtr hdrop = medium.unionmember;
+            if (hdrop == IntPtr.Zero) return null;
+            uint count = DragQueryFileW(hdrop, 0xFFFFFFFF, null, 0);
+            var list = new System.Collections.Generic.List<string>((int)Math.Min(count, 100000));
+            for (uint i = 0; i < count; i++)
+            {
+                uint len = DragQueryFileW(hdrop, i, null, 0);
+                if (len == 0) continue;
+                var sb = new System.Text.StringBuilder((int)len + 1);
+                DragQueryFileW(hdrop, i, sb, len + 1);
+                string p = sb.ToString();
+                if (!string.IsNullOrWhiteSpace(p)) list.Add(p);
+            }
+            return list.ToArray();
+        }
+        finally
+        {
+            ReleaseStgMedium(ref medium);
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern uint DragQueryFileW(IntPtr hDrop, uint iFile, System.Text.StringBuilder? lpszFile, uint cch);
+
+    [System.Runtime.InteropServices.DllImport("ole32.dll")]
+    private static extern void ReleaseStgMedium(ref System.Runtime.InteropServices.ComTypes.STGMEDIUM pmedium);
 
     private static bool Retry(Action action)
     {

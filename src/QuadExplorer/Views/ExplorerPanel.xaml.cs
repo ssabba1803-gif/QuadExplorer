@@ -1347,7 +1347,8 @@ public partial class ExplorerPanel : UserControl
         var (target, onItem) = DropTarget(e);
         SetDropHighlight(onItem);
         if (target == null) return;
-        if (e.Data.GetData(DataFormats.FileDrop) is not string[] sources || sources.Length == 0) return;
+        string[] sources = ClipboardHelper.GetFileDrop(e.Data);
+        if (sources.Length == 0) return;
         // 자기 자신 또는 하위로 드롭 금지, 같은 폴더로 이동 금지
         foreach (string s in sources)
         {
@@ -1375,7 +1376,8 @@ public partial class ExplorerPanel : UserControl
         e.Handled = true;
         ClearDropHighlight();
         AppDebug.Log($"drop on panel{Index + 1} keys={e.KeyStates} allowed={e.AllowedEffects}");
-        if (e.Data.GetData(DataFormats.FileDrop) is not string[] sources || sources.Length == 0) return;
+        string[] sources = ClipboardHelper.GetFileDrop(e.Data);
+        if (sources.Length == 0) return;
         var (target, _) = DropTarget(e);
         if (target == null) return;
         foreach (string s in sources)

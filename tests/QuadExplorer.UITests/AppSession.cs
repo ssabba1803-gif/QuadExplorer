@@ -513,6 +513,86 @@ public static class Poll
     }
 }
 
+/// <summary>
+/// SendInput으로만 마우스를 움직인다. FlaUI의 Mouse.MoveTo는 SetCursorPos로 커서를 옮기는데,
+/// 그 이동은 OLE 드래그 루프(DoDragDrop)가 "버튼이 떼어짐"으로 판단해 바로 끝나 버린다.
+/// </summary>
+public static class RealMouse
+{
+    private const uint INPUT_MOUSE = 0;
+    private const uint MOVE = 0x0001, LEFTDOWN = 0x0002, LEFTUP = 0x0004, ABSOLUTE = 0x8000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOUSEINPUT
+    {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT
+    {
+        public uint type;
+        public MOUSEINPUT mi;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+
+    private static void Send(uint flags, int x = 0, int y = 0)
+    {
+        int w = Math.Max(2, GetSystemMetrics(0)), h = Math.Max(2, GetSystemMetrics(1));
+        var input = new INPUT
+        {
+            type = INPUT_MOUSE,
+            mi = new MOUSEINPUT
+            {
+                dx = (int)Math.Round(x * 65535.0 / (w - 1)),
+                dy = (int)Math.Round(y * 65535.0 / (h - 1)),
+                dwFlags = flags | ABSOLUTE | MOVE,
+            },
+        };
+        SendInput(1, new[] { input }, Marshal.SizeOf<INPUT>());
+    }
+
+    public static void Move(System.Drawing.Point p) => Send(0, p.X, p.Y);
+
+    public static void Drag(System.Drawing.Point from, System.Drawing.Point to, int stepPx = 6, int stepMs = 15)
+    {
+        Move(from);
+        Thread.Sleep(250);
+        Send(LEFTDOWN, from.X, from.Y);
+        Thread.Sleep(200);
+        // 드래그 시작 임계값(4px)을 넘기도록 천천히
+        for (int i = 1; i <= 5; i++)
+        {
+            Move(new System.Drawing.Point(from.X + i * 2, from.Y + i));
+            Thread.Sleep(40);
+        }
+        double dx = to.X - from.X, dy = to.Y - from.Y;
+        int steps = Math.Max(10, (int)(Math.Sqrt(dx * dx + dy * dy) / stepPx));
+        for (int i = 1; i <= steps; i++)
+        {
+            Move(new System.Drawing.Point(from.X + (int)(dx * i / steps), from.Y + (int)(dy * i / steps)));
+            Thread.Sleep(stepMs);
+        }
+        for (int i = 0; i < 5; i++)
+        {
+            Move(new System.Drawing.Point(to.X + (i % 2), to.Y));
+            Thread.Sleep(60);
+        }
+        Send(LEFTUP, to.X, to.Y);
+        Thread.Sleep(400);
+    }
+}
+
 internal static class NativeMethods
 {
     public const int SW_SHOW = 5;

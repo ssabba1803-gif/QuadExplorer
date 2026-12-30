@@ -42,9 +42,15 @@ dotnet publish src/QuadExplorer -c Release -r win-x64 -o publish
 | 인수 | 의미 |
 |---|---|
 | `--background` | 창을 띄우지 않고 시작합니다(트레이 + F8 대기). 「Windows 시작 시 실행」을 켜면 이 인수로 등록됩니다. |
+| `--test-profile <폴더>` | (테스트용) 설정·색인 DB·오류 기록을 이 폴더에 둡니다. 단일 인스턴스 이름도 폴더별로 분리되고, 「Windows 시작 시 실행」 레지스트리는 건드리지 않습니다. 이때만 `debug.log`(드래그·단축키 진단)를 남깁니다. |
+| `--search-root <폴더>` | (테스트용) 검색 색인 범위를 `D:\` 대신 이 폴더로 바꿉니다. 검색창의 범위 칩에 폴더 이름이 표시됩니다. |
+| `--no-hotkey` / `--no-tray` | (테스트용) F8 전역 단축키 / 트레이 아이콘을 만들지 않습니다. |
 
 ### CI (GitHub Actions)
-`.github/workflows/build.yml`이 `windows-latest`에서 다음을 실행합니다: .NET 8 설치 → restore → Release 빌드 → 테스트 → 단일 파일 publish → **`QuadExplorer.exe` 하나만** 아티팩트(`QuadExplorer-win-x64`)로 업로드.
+- `.github/workflows/build.yml` (main 푸시·PR마다, `windows-latest`)
+  - `build` 작업: .NET 8 설치 → restore → Release 빌드 → 단위·레드팀 테스트 → 단일 파일 publish → exe 크기·SHA-256 기록 → **`QuadExplorer.exe` 하나만** 아티팩트(`QuadExplorer-win-x64`)로 업로드.
+  - `ui-tests` 작업: 위 exe를 받아 FlaUI UI 자동화 테스트 실행 → 스크린샷·로그를 `ui-screenshots-and-logs` 아티팩트로 업로드.
+- `.github/workflows/release.yml`: `v*` 태그를 푸시하면 테스트 → publish → GitHub Release 생성 후 `QuadExplorer.exe`와 `.sha256` 첨부(노트는 `release-notes/<태그>.md`).
 
 ---
 
@@ -56,6 +62,8 @@ dotnet publish src/QuadExplorer -c Release -r win-x64 -o publish
 | QuadExplorer | `SQLitePCLRaw.bundle_e_sqlite3` 2.1.10 | SQLite 네이티브 엔진(FTS5 + trigram 토크나이저 포함) |
 | QuadExplorer.Tests | `xunit` 2.9.2 | 단위 테스트 |
 | QuadExplorer.Tests | `xunit.runner.visualstudio` 2.8.2, `Microsoft.NET.Test.Sdk` 17.11.1 | `dotnet test` 실행에 필요한 러너 |
+| QuadExplorer.UITests | `FlaUI.UIA3` 5.0.0 | UI 자동화(UIA3) — 테스트 전용, 앱에는 포함되지 않음 |
+| QuadExplorer.UITests | `Xunit.SkippableFact` 1.4.13 | 환경 때문에 시험할 수 없는 단계를 이유와 함께 건너뜀 |
 
 그 밖의 외부 라이브러리는 없습니다. 트레이 아이콘, 셸 컨텍스트 메뉴, USN 저널, 전역 단축키, 휴지통은 모두 Win32 P/Invoke / COM interop으로 직접 구현했습니다(WinForms 미사용).
 
@@ -100,7 +108,8 @@ src/QuadExplorer/                  WPF 앱 (net8.0-windows)
     TextDiff.cs                    Myers O(ND) 차이 알고리즘(선형 공간)
     StartupRegistration.cs         Windows 시작 시 실행(HKCU Run)
     Interop/ShellNative.cs         속성 창, 휴지통(SHFileOperation), 볼륨 정보, 백그라운드 우선순위
-tests/QuadExplorer.Tests/          xUnit (net8.0) — Services/Models 소스를 링크해서 빌드
+tests/QuadExplorer.Tests/          xUnit (net8.0) — Services/Models 소스를 링크해서 빌드 (RedTeamTests.cs = 레드팀)
+tests/QuadExplorer.UITests/        FlaUI UI 자동화 (net8.0-windows) — 게시된 exe를 실제로 띄워 조작
 .github/workflows/build.yml
 ```
 
@@ -113,7 +122,7 @@ UI가 아닌 핵심 로직(Services/Models)은 WPF 형식을 전혀 쓰지 않�
 ### 화면 구성
 1. **즐겨찾기 바(26px)**: `★`를 누르면 활성 패널의 현재 폴더를 추가합니다. 칩을 클릭하면 활성 패널에서 열립니다. 칩을 오른쪽 클릭하면 특정 패널에서 열기, 순서 이동, 경로 복사, 제거를 할 수 있습니다. 항목이 많으면 마우스 휠로 가로 스크롤합니다. 재시작해도 유지됩니다.
 2. **제목 줄(34px)**: 로고, 트리 표시/숨기기, 검색창(`D:\` 범위 칩), 색인 상태 점(초록 = 완료 / 주황 = 진행·업데이트 / 회색 = D 드라이브 없음 / 빨강 = 오류)과 상태 글자, `비교` 토글, 설정(⚙), 최소화·최대화·닫기. 빈 곳을 끌면 창이 이동하고, 더블클릭하면 최대화됩니다.
-3. **왼쪽 폴더 트리**: 모든 드라이브를 보여 주고, 하위 폴더는 펼칠 때 불러옵니다. 클릭하면 **활성 패널**에서 열립니다. 접기 버튼(◀)과 제목 줄의 ☰로 숨기거나 보일 수 있습니다. 너비는 드래그로 조절하고 저장됩니다.
+3. **왼쪽 폴더 트리**: 모든 드라이브를 보여 주고, 하위 폴더는 펼칠 때 불러옵니다. 클릭하면 **활성 패널**에서 열립니다. 활성 패널이 다른 폴더로 가거나 다른 패널이 활성화되면 트리가 그 경로를 펼쳐 선택합니다. 접기 버튼(◀)과 제목 줄의 ☰로 숨기거나 보일 수 있습니다. 너비는 드래그로 조절하고 저장됩니다.
 4. **4분할 패널**: 1(왼쪽 위), 2(오른쪽 위), 3(왼쪽 아래), 4(오른쪽 아래). 활성 패널은 1px 강조 테두리와 강조색 번호 배지로 표시됩니다.
 
 ### 분할선
@@ -128,7 +137,9 @@ UI가 아닌 핵심 로직(Services/Models)은 WPF 형식을 전혀 쓰지 않�
 - 경로 표시줄은 브레드크럼 형식입니다. 각 단계를 클릭하면 그 폴더로 이동하고, 빈 곳을 클릭하거나 `Ctrl+L` / `F4`를 누르면 경로를 직접 입력할 수 있습니다. 환경 변수(`%USERPROFILE%`)를 쓸 수 있고, 파일 경로를 넣으면 그 파일이 있는 폴더를 열어 해당 파일을 선택합니다.
 - ←, →, ↑, ⟳ 버튼. 열은 이름 / 유형 / 크기 / 수정 날짜이며, 머리글을 클릭하면 오름차순·내림차순으로 정렬합니다(폴더는 항상 위, 숫자는 자연 정렬).
 - 목록은 가상화되어 있습니다(VirtualizingStackPanel, Recycling). 폴더 읽기와 정렬은 백그라운드에서 하고, 이전 요청은 취소하거나 결과를 버립니다.
-- 하단에는 `N개 항목 · M개 선택 (크기)`가 표시됩니다.
+- 하단에는 `N개 항목 · M개 선택 (크기)`와 오른쪽에 볼륨의 `여유 공간`이 표시됩니다.
+- 이름이 마침표·공백으로 끝나는 항목이나 260자를 넘는 경로도 열고 복사·이동·삭제·이름 바꾸기를 할 수 있습니다(내부적으로 `\\?\` 경로 사용). 단, 휴지통·셸 메뉴·속성 창 같은 셸 API는 이런 경로를 지원하지 않을 수 있어 실패하면 오류 목록에 표시됩니다.
+- 접근 권한이 없는 폴더는 빈 폴더가 아니라 「이 폴더에 접근할 수 없습니다」로 표시합니다.
 - 현재 폴더는 비재귀 FileSystemWatcher로 감시해 자동으로 새로고침합니다(400ms 묶음 처리). 보고 있던 폴더가 사라지면 남아 있는 가장 가까운 상위 폴더로 이동합니다.
 - 더블클릭: 파일은 기본 연결 프로그램으로 열고, 폴더는 그 패널에서 엽니다.
 
@@ -240,6 +251,10 @@ UI가 아닌 핵심 로직(Services/Models)은 WPF 형식을 전혀 쓰지 않�
 | Ctrl+C / Ctrl+X / Ctrl+V | 복사 / 잘라내기 / 붙여넣기 (탐색기와 호환) |
 | Ctrl+A | 전체 선택 |
 | Ctrl+Shift+N | 새 폴더 |
+| Ctrl+Shift+C | 선택 항목(없으면 현재 폴더) 경로 복사 |
+| Ctrl+Shift+T | 여기서 터미널 열기(Windows Terminal → PowerShell → cmd) |
+| Ctrl+H | 숨김 파일 표시/숨기기 |
+| 글자 입력(목록) | 그 글자로 시작하는 이름으로 이동 |
 | Alt+Enter | 속성 |
 | F5 | 새로고침 |
 | Shift+F10, 메뉴 키 | 컨텍스트 메뉴 |
@@ -296,6 +311,6 @@ Linux/macOS에서도 실행됩니다(이 저장소는 Linux에서 51개 테스�
 - 숨김 파일은 기본으로 숨깁니다(⚙에서 켤 수 있음). 색인에는 숨김 파일도 포함됩니다.
 - 비교 모드에서는 행을 맞추기 위해 이름순 정렬로 고정되고, 비교 중에는 패널 1을 검색에 쓸 수 없습니다(검색을 시작하면 비교가 꺼짐).
 - 파일 비교 창은 읽기 전용입니다(병합 없음). 긴 줄은 가로 스크롤 대신 말줄임으로 표시하고, 툴팁으로 전체를 볼 수 있습니다.
-- 폴더 트리는 활성 패널의 경로를 따라 자동으로 펼쳐지지 않습니다.
+- 폴더 트리는 활성 패널의 경로를 따라 펼쳐지고 선택되지만, 깊은 경로에서 해당 노드가 화면 밖이면 자동 스크롤하지 않을 수 있습니다(가상화된 트리에서 강제로 항목을 만들지 않음). 숨김 폴더는 「숨김 파일 표시」를 켜야 트리에 나옵니다.
 - 아이콘은 Segoe Fluent Icons / Segoe MDL2 Assets 글꼴을 씁니다(파일 형식별 셸 아이콘이나 썸네일은 의도적으로 쓰지 않음).
 - 휴지통이 없는 위치(네트워크 등)에서는 SHFileOperation이 영구 삭제할 수 있습니다. 미리 경고는 하지만 막지는 않습니다.

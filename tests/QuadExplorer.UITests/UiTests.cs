@@ -299,29 +299,7 @@ public sealed class UiTests
     {
         var r = from.BoundingRectangle;
         var start = new System.Drawing.Point(r.Left + Math.Min(40, r.Width / 3), r.Top + r.Height / 2);
-        Mouse.MovePixelsPerMillisecond = 2;
-        Mouse.MoveTo(start);
-        Thread.Sleep(200);
-        Mouse.Down(MouseButton.Left);
-        Thread.Sleep(150);
-        // 드래그 시작 임계값을 넘도록 조금씩 움직인 뒤 대상으로
-        for (int i = 1; i <= 6; i++)
-        {
-            Mouse.MoveTo(new System.Drawing.Point(start.X + i * 4, start.Y + i * 2));
-            Thread.Sleep(40);
-        }
-        const int steps = 25;
-        var p0 = Mouse.Position;
-        for (int i = 1; i <= steps; i++)
-        {
-            Mouse.MoveTo(new System.Drawing.Point(p0.X + (to.X - p0.X) * i / steps, p0.Y + (to.Y - p0.Y) * i / steps));
-            Thread.Sleep(30);
-        }
-        Thread.Sleep(300);
-        Mouse.MoveTo(new System.Drawing.Point(to.X + 2, to.Y + 2));
-        Thread.Sleep(300);
-        Mouse.Up(MouseButton.Left);
-        Thread.Sleep(500);
+        RealMouse.Drag(start, to);
     }
 
     private static bool Wait(Func<bool> cond, int ms)
@@ -521,7 +499,7 @@ public sealed class UiTests
         {
             s.Foreground();
             s.FocusList(1);
-            Keyboard.Press(VirtualKeyShort.F8);
+            PressF8();
             bool viaKey = Wait(() => !s.IsWindowVisible, 5000);
             if (!viaKey)
             {
@@ -534,8 +512,8 @@ public sealed class UiTests
             bool shownViaKey = false;
             if (viaKey)
             {
-                Thread.Sleep(300);
-                Keyboard.Press(VirtualKeyShort.F8);
+                Thread.Sleep(700);
+                PressF8();
                 shownViaKey = Wait(() => s.IsWindowVisible, 5000);
                 if (!shownViaKey) _out.WriteLine("두 번째 F8 키 입력으로 다시 보이지 않음 → WM_HOTKEY 메시지로 검증");
             }
@@ -544,6 +522,12 @@ public sealed class UiTests
             s.Screenshot("f8_shown");
             _out.WriteLine($"F8 검증 방식: 숨기기={(viaKey ? "실제 키 입력" : "WM_HOTKEY")}, 보이기={(shownViaKey ? "실제 키 입력" : "WM_HOTKEY")}");
         }, "f8");
+    }
+
+    private static void PressF8()
+    {
+        Keyboard.Press(VirtualKeyShort.F8);
+        Thread.Sleep(150);
     }
 
     // 13. 닫기(X) = 백그라운드로 숨김, 두 번째 실행 → 기존 창 표시
