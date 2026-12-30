@@ -1,0 +1,13 @@
+<Window x:Class="QuadExplorer.Dialogs.MessageDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Style="{StaticResource DialogWindow}" Title="QuadExplorer">
+    <Border Padding="16" MinWidth="360" MaxWidth="560" MouseLeftButtonDown="OnDrag" Background="Transparent">
+        <StackPanel>
+            <TextBlock x:Name="TitleText" Style="{StaticResource DialogTitle}" />
+            <TextBlock x:Name="MessageText" TextWrapping="Wrap" LineHeight="18" />
+            <TextBlock x:Name="DetailText" Style="{StaticResource SecondaryText}" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed" />
+            <StackPanel x:Name="ButtonPanel" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0" />
+        </StackPanel>
+    </Border>
+</Window>

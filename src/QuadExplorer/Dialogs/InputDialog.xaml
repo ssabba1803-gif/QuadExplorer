@@ -1,0 +1,17 @@
+<Window x:Class="QuadExplorer.Dialogs.InputDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Style="{StaticResource DialogWindow}" Title="QuadExplorer">
+    <Border Padding="16" MinWidth="380" MouseLeftButtonDown="OnDrag" Background="Transparent">
+        <StackPanel>
+            <TextBlock x:Name="TitleText" Style="{StaticResource DialogTitle}" />
+            <TextBlock x:Name="PromptText" Style="{StaticResource SecondaryText}" Margin="0,0,0,6" TextWrapping="Wrap" />
+            <TextBox x:Name="InputBox" Style="{StaticResource DarkTextBox}" Height="28" TextChanged="OnTextChanged" />
+            <TextBlock x:Name="ErrorText" Foreground="{StaticResource StatusRedBrush}" Margin="0,6,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                <Button x:Name="OkButton" Content="확인" IsDefault="True" Style="{StaticResource DialogButton}" Click="OnOk" />
+                <Button Content="취소" IsCancel="True" Style="{StaticResource DialogButton}" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</Window>

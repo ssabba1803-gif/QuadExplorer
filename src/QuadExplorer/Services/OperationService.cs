@@ -1,0 +1,821 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using QuadExplorer.Services.Interop;
+
+namespace QuadExplorer.Services;
+
+public enum OperationKind
+{
+    Copy,
+    Move,
+    Recycle,
+    DeletePermanent,
+}
+
+public enum ConflictAction
+{
+    Overwrite,
+    Skip,
+    KeepBoth,
+    Cancel,
+}
+
+public sealed record ConflictInfo(string SourcePath, string DestinationPath, long? SourceSize, DateTime? SourceModified, long? DestinationSize, DateTime? DestinationModified);
+
+public sealed record ConflictDecision(ConflictAction Action, bool ApplyToAll);
+
+public sealed record OperationProgress(int ProcessedItems, int TotalItems, long ProcessedBytes, long TotalBytes, string CurrentItem);
+
+public sealed record OperationError(string Path, string Message);
+
+public sealed class OperationRequest
+{
+    public OperationRequest(OperationKind kind, IEnumerable<string> sources, string? destination = null)
+    {
+        Kind = kind;
+        Sources = sources.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        Destination = destination;
+    }
+
+    public OperationKind Kind { get; }
+    public IReadOnlyList<string> Sources { get; }
+    public string? Destination { get; }
+
+    public string Title => Kind switch
+    {
+        OperationKind.Copy => "복사",
+        OperationKind.Move => "이동",
+        OperationKind.Recycle => "휴지통으로 이동",
+        _ => "영구 삭제",
+    };
+}
+
+public sealed class OperationResult
+{
+    public List<OperationError> Errors { get; } = new();
+    public bool Cancelled { get; internal set; }
+    public int CompletedItems { get; internal set; }
+    public int SkippedItems { get; internal set; }
+    /// <summary>새로 만들어진 최상위 대상 경로(붙여넣은 항목 선택용).</summary>
+    public List<string> CreatedPaths { get; } = new();
+}
+
+public interface IRecycleBin
+{
+    void Recycle(string path);
+}
+
+public sealed class WindowsRecycleBin : IRecycleBin
+{
+    public void Recycle(string path) => ShellNative.MoveToRecycleBin(path);
+}
+
+/// <summary>
+/// 복사·이동·삭제. 백그라운드에서 실행되며 진행률/취소/충돌 질문/파일별 오류 수집을 지원한다.
+/// 한 파일의 오류가 전체 작업을 중단시키지 않는다.
+/// </summary>
+public sealed class OperationService
+{
+    private const int LargeFileThreshold = 8 * 1024 * 1024;
+    private const int BufferSize = 1024 * 1024;
+
+    private readonly IRecycleBin _recycleBin;
+
+    public OperationService(IRecycleBin? recycleBin = null)
+    {
+        _recycleBin = recycleBin ?? new WindowsRecycleBin();
+    }
+
+    public Task<OperationResult> RunAsync(OperationRequest request,
+        Func<ConflictInfo, Task<ConflictDecision>> resolveConflict,
+        IProgress<OperationProgress>? progress,
+        CancellationToken ct)
+    {
+        return Task.Run(() => Run(request, resolveConflict, progress, ct));
+    }
+
+    private sealed class State
+    {
+        public OperationRequest Request = null!;
+        public Func<ConflictInfo, Task<ConflictDecision>> Resolve = null!;
+        public IProgress<OperationProgress>? Progress;
+        public CancellationToken Ct;
+        public OperationResult Result = new();
+        public ConflictDecision? ApplyAll;
+        public int TotalItems;
+        public long TotalBytes;
+        public int DoneItems;
+        public long DoneBytes;
+        public DateTime LastReport = DateTime.MinValue;
+
+        public void Report(string current, bool force = false)
+        {
+            if (Progress == null) return;
+            DateTime now = DateTime.UtcNow;
+            if (!force && (now - LastReport).TotalMilliseconds < 100) return;
+            LastReport = now;
+            Progress.Report(new OperationProgress(DoneItems, TotalItems, DoneBytes, TotalBytes, current));
+        }
+
+        public void Error(string path, Exception ex) => Result.Errors.Add(new OperationError(path, PathUtil.DescribeError(ex)));
+        public void Error(string path, string message) => Result.Errors.Add(new OperationError(path, message));
+    }
+
+    public OperationResult Run(OperationRequest request,
+        Func<ConflictInfo, Task<ConflictDecision>> resolveConflict,
+        IProgress<OperationProgress>? progress,
+        CancellationToken ct)
+    {
+        var st = new State { Request = request, Resolve = resolveConflict, Progress = progress, Ct = ct };
+        try
+        {
+            switch (request.Kind)
+            {
+                case OperationKind.Copy:
+                case OperationKind.Move:
+                    RunCopyMove(st);
+                    break;
+                case OperationKind.Recycle:
+                    RunRecycle(st);
+                    break;
+                case OperationKind.DeletePermanent:
+                    RunDeletePermanent(st);
+                    break;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            st.Result.Cancelled = true;
+        }
+        catch (Exception ex)
+        {
+            st.Error(request.Destination ?? string.Empty, ex);
+        }
+        st.Report(string.Empty, true);
+        return st.Result;
+    }
+
+    // ---------------- 복사 / 이동 ----------------
+
+    private void RunCopyMove(State st)
+    {
+        string? dest = st.Request.Destination;
+        if (string.IsNullOrEmpty(dest) || !Directory.Exists(dest))
+        {
+            st.Error(dest ?? string.Empty, "대상 폴더를 찾을 수 없습니다.");
+            return;
+        }
+        bool isMove = st.Request.Kind == OperationKind.Move;
+
+        // 진행률 계산용 사전 집계(같은 볼륨 이동은 이름 변경만 하므로 항목 수만 센다)
+        foreach (string src in st.Request.Sources)
+        {
+            st.Ct.ThrowIfCancellationRequested();
+            bool fastMove = isMove && PathUtil.IsSameVolume(src, dest);
+            if (fastMove || File.Exists(src))
+            {
+                st.TotalItems++;
+                if (!fastMove) st.TotalBytes += SafeLength(src);
+            }
+            else if (Directory.Exists(src))
+            {
+                CountTree(src, st);
+            }
+        }
+        st.Report(string.Empty, true);
+
+        foreach (string src in st.Request.Sources)
+        {
+            st.Ct.ThrowIfCancellationRequested();
+            try
+            {
+                ProcessTopLevel(st, src, dest, isMove);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                st.Error(src, ex);
+            }
+        }
+    }
+
+    private static void CountTree(string root, State st)
+    {
+        var stack = new Stack<string>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            st.Ct.ThrowIfCancellationRequested();
+            string dir = stack.Pop();
+            st.TotalItems++;
+            try
+            {
+                foreach (FileSystemInfo fsi in new DirectoryInfo(dir).EnumerateFileSystemInfos("*", AllOptions))
+                {
+                    if ((fsi.Attributes & FileAttributes.Directory) != 0)
+                    {
+                        if ((fsi.Attributes & FileAttributes.ReparsePoint) == 0) stack.Push(fsi.FullName);
+                        else st.TotalItems++;
+                    }
+                    else
+                    {
+                        st.TotalItems++;
+                        try { st.TotalBytes += ((FileInfo)fsi).Length; } catch (Exception) { }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // 집계 실패는 실제 처리 단계에서 오류로 보고된다.
+            }
+        }
+    }
+
+    private static readonly EnumerationOptions AllOptions = new()
+    {
+        IgnoreInaccessible = false,
+        RecurseSubdirectories = false,
+        ReturnSpecialDirectories = false,
+        AttributesToSkip = 0,
+    };
+
+    private void ProcessTopLevel(State st, string src, string destDir, bool isMove)
+    {
+        bool srcIsDir = Directory.Exists(src);
+        bool srcIsFile = !srcIsDir && File.Exists(src);
+        if (!srcIsDir && !srcIsFile)
+        {
+            st.Error(src, "원본 항목을 찾을 수 없습니다.");
+            return;
+        }
+        string name = Path.GetFileName(src.TrimEnd(PathUtil.Sep));
+        if (string.IsNullOrEmpty(name))
+        {
+            st.Error(src, "드라이브 전체는 복사하거나 이동할 수 없습니다.");
+            return;
+        }
+        string srcParent = Path.GetDirectoryName(src.TrimEnd(PathUtil.Sep)) ?? string.Empty;
+        bool sameFolder = PathUtil.PathEquals(srcParent, destDir);
+
+        if (srcIsDir && PathUtil.IsSameOrDescendant(destDir, src))
+        {
+            st.Error(src, "대상 폴더가 원본 폴더의 하위 폴더입니다.");
+            return;
+        }
+
+        string target;
+        if (sameFolder)
+        {
+            if (isMove)
+            {
+                st.Result.SkippedItems++;
+                st.DoneItems++;
+                return;
+            }
+            target = PathUtil.MakeCopyPath(destDir, name, srcIsDir);
+        }
+        else
+        {
+            target = Path.Combine(destDir, name);
+        }
+
+        if (isMove && PathUtil.IsSameVolume(src, destDir))
+        {
+            MoveSameVolume(st, src, target, srcIsDir);
+            return;
+        }
+
+        if (srcIsDir)
+        {
+            bool ok = CopyDirectoryTree(st, src, target, isMove);
+            if (ok) st.Result.CreatedPaths.Add(target);
+        }
+        else
+        {
+            string? written = CopyOneFile(st, src, target, isMove);
+            if (written != null) st.Result.CreatedPaths.Add(written);
+        }
+    }
+
+    private void MoveSameVolume(State st, string src, string target, bool srcIsDir)
+    {
+        st.Report(src);
+        if (srcIsDir)
+        {
+            if (Directory.Exists(target))
+            {
+                // 같은 이름 폴더가 있으면 병합(하위 파일별로 충돌 확인)
+                MergeMoveDirectory(st, src, target);
+                st.Result.CreatedPaths.Add(target);
+            }
+            else if (File.Exists(target))
+            {
+                st.Error(src, "같은 이름의 파일이 대상에 있어 폴더를 옮길 수 없습니다.");
+            }
+            else
+            {
+                Directory.Move(src, target);
+                st.Result.CompletedItems++;
+                st.Result.CreatedPaths.Add(target);
+            }
+        }
+        else
+        {
+            string? final = ResolveFileTarget(st, src, target);
+            if (final == null) { st.DoneItems++; return; }
+            bool overwrite = File.Exists(final);
+            if (overwrite) ClearReadOnly(final);
+            File.Move(src, final, overwrite);
+            st.Result.CompletedItems++;
+            st.Result.CreatedPaths.Add(final);
+        }
+        st.DoneItems++;
+        st.Report(src);
+    }
+
+    private void MergeMoveDirectory(State st, string srcRoot, string destRoot)
+    {
+        var stack = new Stack<(string src, string dst)>();
+        stack.Push((srcRoot, destRoot));
+        var emptied = new List<string>();
+        while (stack.Count > 0)
+        {
+            st.Ct.ThrowIfCancellationRequested();
+            var (srcDir, dstDir) = stack.Pop();
+            emptied.Add(srcDir);
+            List<FileSystemInfo> children;
+            try
+            {
+                children = new DirectoryInfo(srcDir).EnumerateFileSystemInfos("*", AllOptions).ToList();
+            }
+            catch (Exception ex)
+            {
+                st.Error(srcDir, ex);
+                continue;
+            }
+            foreach (FileSystemInfo fsi in children)
+            {
+                st.Ct.ThrowIfCancellationRequested();
+                string dst = Path.Combine(dstDir, fsi.Name);
+                try
+                {
+                    if ((fsi.Attributes & FileAttributes.Directory) != 0)
+                    {
+                        if (Directory.Exists(dst) && (fsi.Attributes & FileAttributes.ReparsePoint) == 0)
+                            stack.Push((fsi.FullName, dst));
+                        else if (!Directory.Exists(dst) && !File.Exists(dst))
+                            Directory.Move(fsi.FullName, dst);
+                        else
+                            st.Error(fsi.FullName, "같은 이름의 항목이 대상에 있습니다.");
+                    }
+                    else
+                    {
+                        string? final = ResolveFileTarget(st, fsi.FullName, dst);
+                        if (final != null)
+                        {
+                            bool overwrite = File.Exists(final);
+                            if (overwrite) ClearReadOnly(final);
+                            File.Move(fsi.FullName, final, overwrite);
+                            st.Result.CompletedItems++;
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    st.Error(fsi.FullName, ex);
+                }
+            }
+        }
+        // 비워진 원본 폴더 정리(하위부터)
+        for (int i = emptied.Count - 1; i >= 0; i--)
+        {
+            try
+            {
+                if (!Directory.EnumerateFileSystemEntries(emptied[i]).Any()) Directory.Delete(emptied[i]);
+            }
+            catch (Exception)
+            {
+                // 남은 파일이 있으면 원본 폴더를 유지한다.
+            }
+        }
+    }
+
+    /// <summary>충돌 시 사용자 결정에 따라 실제 대상 경로를 돌려준다. 건너뛰면 null.</summary>
+    private string? ResolveFileTarget(State st, string src, string target)
+    {
+        if (Directory.Exists(target))
+        {
+            st.Error(src, "같은 이름의 폴더가 대상에 있습니다.");
+            return null;
+        }
+        if (!File.Exists(target)) return target;
+        if (PathUtil.PathEquals(src, target))
+        {
+            st.Result.SkippedItems++;
+            return null;
+        }
+        ConflictDecision decision = st.ApplyAll ?? AskConflict(st, src, target);
+        if (decision.ApplyToAll) st.ApplyAll = decision;
+        switch (decision.Action)
+        {
+            case ConflictAction.Overwrite:
+                return target;
+            case ConflictAction.KeepBoth:
+                return PathUtil.MakeUniquePath(Path.GetDirectoryName(target)!, Path.GetFileName(target), false);
+            case ConflictAction.Skip:
+                st.Result.SkippedItems++;
+                return null;
+            default:
+                throw new OperationCanceledException();
+        }
+    }
+
+    private static ConflictDecision AskConflict(State st, string src, string target)
+    {
+        var s = new FileInfo(src);
+        var d = new FileInfo(target);
+        var info = new ConflictInfo(src, target, SafeLen(s), SafeTime(s), SafeLen(d), SafeTime(d));
+        return st.Resolve(info).GetAwaiter().GetResult();
+    }
+
+    private static long? SafeLen(FileInfo f)
+    {
+        try { return f.Length; } catch (Exception) { return null; }
+    }
+
+    private static DateTime? SafeTime(FileInfo f)
+    {
+        try { return f.LastWriteTime; } catch (Exception) { return null; }
+    }
+
+    private static long SafeLength(string path)
+    {
+        try { return new FileInfo(path).Length; } catch (Exception) { return 0; }
+    }
+
+    private static void ClearReadOnly(string path)
+    {
+        try
+        {
+            FileAttributes a = File.GetAttributes(path);
+            if ((a & FileAttributes.ReadOnly) != 0) File.SetAttributes(path, a & ~FileAttributes.ReadOnly);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>파일 하나 복사(이동이면 성공 후 원본 삭제). 기록된 대상 경로 또는 null.</summary>
+    private string? CopyOneFile(State st, string src, string target, bool deleteSource)
+    {
+        st.Report(src);
+        string? final;
+        try
+        {
+            final = ResolveFileTarget(st, src, target);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            st.Error(src, ex);
+            final = null;
+        }
+        long len = SafeLength(src);
+        if (final == null)
+        {
+            st.DoneItems++;
+            st.DoneBytes += len;
+            return null;
+        }
+        try
+        {
+            if (File.Exists(final)) ClearReadOnly(final);
+            CopyFileContents(st, src, final, len);
+            st.Result.CompletedItems++;
+            if (deleteSource)
+            {
+                try
+                {
+                    ClearReadOnly(src);
+                    File.Delete(src);
+                }
+                catch (Exception ex)
+                {
+                    st.Error(src, "복사는 완료했지만 원본을 삭제하지 못했습니다: " + PathUtil.DescribeError(ex));
+                }
+            }
+            return final;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            st.Error(src, ex);
+            return null;
+        }
+        finally
+        {
+            st.DoneItems++;
+            st.Report(src);
+        }
+    }
+
+    private void CopyFileContents(State st, string src, string dst, long length)
+    {
+        if (length < LargeFileThreshold)
+        {
+            File.Copy(src, dst, true);
+            st.DoneBytes += length;
+            return;
+        }
+        // 큰 파일은 직접 스트림 복사해 진행률과 파일 중간 취소를 지원한다.
+        bool completed = false;
+        try
+        {
+            using (var input = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, FileOptions.SequentialScan))
+            using (var output = new FileStream(dst, FileMode.Create, FileAccess.Write, FileShare.None, BufferSize, FileOptions.SequentialScan))
+            {
+                try { output.SetLength(length); } catch (IOException) { }
+                byte[] buffer = new byte[BufferSize];
+                int read;
+                long written = 0;
+                while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    st.Ct.ThrowIfCancellationRequested();
+                    output.Write(buffer, 0, read);
+                    written += read;
+                    st.DoneBytes += read;
+                    st.Report(src);
+                }
+                output.SetLength(written);
+            }
+            try
+            {
+                var srcInfo = new FileInfo(src);
+                File.SetLastWriteTimeUtc(dst, srcInfo.LastWriteTimeUtc);
+                File.SetAttributes(dst, srcInfo.Attributes);
+            }
+            catch (Exception)
+            {
+                // 속성 복사 실패는 치명적이지 않다.
+            }
+            completed = true;
+        }
+        finally
+        {
+            if (!completed)
+            {
+                try { File.Delete(dst); } catch (Exception) { }
+            }
+        }
+    }
+
+    /// <summary>폴더 트리 복사(반복 순회). isMove면 성공한 파일만 원본에서 삭제하고 빈 폴더를 정리한다.</summary>
+    private bool CopyDirectoryTree(State st, string srcRoot, string dstRoot, bool isMove)
+    {
+        if (File.Exists(dstRoot))
+        {
+            st.Error(srcRoot, "같은 이름의 파일이 대상에 있어 폴더를 만들 수 없습니다.");
+            return false;
+        }
+        var stack = new Stack<(string src, string dst)>();
+        stack.Push((srcRoot, dstRoot));
+        var visited = new List<string>();
+        bool any = false;
+        while (stack.Count > 0)
+        {
+            st.Ct.ThrowIfCancellationRequested();
+            var (srcDir, dstDir) = stack.Pop();
+            visited.Add(srcDir);
+            try
+            {
+                Directory.CreateDirectory(dstDir);
+                any = true;
+                try
+                {
+                    var di = new DirectoryInfo(srcDir);
+                    new DirectoryInfo(dstDir).Attributes = di.Attributes & ~FileAttributes.ReadOnly;
+                }
+                catch (Exception)
+                {
+                }
+            }
+            catch (Exception ex)
+            {
+                st.Error(dstDir, ex);
+                continue;
+            }
+            st.DoneItems++;
+            List<FileSystemInfo> children;
+            try
+            {
+                children = new DirectoryInfo(srcDir).EnumerateFileSystemInfos("*", AllOptions).ToList();
+            }
+            catch (Exception ex)
+            {
+                st.Error(srcDir, ex);
+                continue;
+            }
+            foreach (FileSystemInfo fsi in children)
+            {
+                st.Ct.ThrowIfCancellationRequested();
+                string dst = Path.Combine(dstDir, fsi.Name);
+                if ((fsi.Attributes & FileAttributes.Directory) != 0)
+                {
+                    if ((fsi.Attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        st.Error(fsi.FullName, "링크(재분석 지점) 폴더는 복사하지 않았습니다.");
+                        st.DoneItems++;
+                        continue;
+                    }
+                    if (File.Exists(dst))
+                    {
+                        st.Error(fsi.FullName, "같은 이름의 파일이 대상에 있습니다.");
+                        continue;
+                    }
+                    stack.Push((fsi.FullName, dst));
+                }
+                else
+                {
+                    CopyOneFile(st, fsi.FullName, dst, isMove);
+                }
+            }
+        }
+        if (isMove)
+        {
+            for (int i = visited.Count - 1; i >= 0; i--)
+            {
+                try
+                {
+                    if (!Directory.EnumerateFileSystemEntries(visited[i]).Any()) Directory.Delete(visited[i]);
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+        return any;
+    }
+
+    // ---------------- 삭제 ----------------
+
+    private void RunRecycle(State st)
+    {
+        st.TotalItems = st.Request.Sources.Count;
+        foreach (string path in st.Request.Sources)
+        {
+            st.Ct.ThrowIfCancellationRequested();
+            st.Report(path, true);
+            try
+            {
+                if (!File.Exists(path) && !Directory.Exists(path))
+                {
+                    st.Error(path, "항목을 찾을 수 없습니다.");
+                }
+                else
+                {
+                    _recycleBin.Recycle(path);
+                    st.Result.CompletedItems++;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                st.Error(path, ex);
+            }
+            st.DoneItems++;
+        }
+    }
+
+    private void RunDeletePermanent(State st)
+    {
+        foreach (string src in st.Request.Sources)
+        {
+            if (Directory.Exists(src) && (File.GetAttributes(src) & FileAttributes.ReparsePoint) == 0) CountTree(src, st);
+            else st.TotalItems++;
+        }
+        foreach (string src in st.Request.Sources)
+        {
+            st.Ct.ThrowIfCancellationRequested();
+            try
+            {
+                if (File.Exists(src))
+                {
+                    st.Report(src);
+                    ClearReadOnly(src);
+                    File.Delete(src);
+                    st.Result.CompletedItems++;
+                    st.DoneItems++;
+                }
+                else if (Directory.Exists(src))
+                {
+                    DeleteTree(st, src);
+                }
+                else
+                {
+                    st.Error(src, "항목을 찾을 수 없습니다.");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                st.Error(src, ex);
+            }
+        }
+    }
+
+    /// <summary>반복 순회로 폴더 삭제. 재분석 지점(링크) 안으로는 들어가지 않고 링크 자체만 지운다.</summary>
+    private static void DeleteTree(State st, string root)
+    {
+        var order = new List<string>();
+        var stack = new Stack<string>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            st.Ct.ThrowIfCancellationRequested();
+            string dir = stack.Pop();
+            order.Add(dir);
+            bool isLink;
+            try
+            {
+                isLink = (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0;
+            }
+            catch (Exception ex)
+            {
+                st.Error(dir, ex);
+                continue;
+            }
+            if (isLink) continue;
+            List<FileSystemInfo> children;
+            try
+            {
+                children = new DirectoryInfo(dir).EnumerateFileSystemInfos("*", AllOptions).ToList();
+            }
+            catch (Exception ex)
+            {
+                st.Error(dir, ex);
+                continue;
+            }
+            foreach (FileSystemInfo fsi in children)
+            {
+                st.Ct.ThrowIfCancellationRequested();
+                if ((fsi.Attributes & FileAttributes.Directory) != 0)
+                {
+                    stack.Push(fsi.FullName);
+                }
+                else
+                {
+                    st.Report(fsi.FullName);
+                    try
+                    {
+                        if ((fsi.Attributes & FileAttributes.ReadOnly) != 0) fsi.Attributes &= ~FileAttributes.ReadOnly;
+                        fsi.Delete();
+                        st.Result.CompletedItems++;
+                    }
+                    catch (Exception ex)
+                    {
+                        st.Error(fsi.FullName, ex);
+                    }
+                    st.DoneItems++;
+                }
+            }
+        }
+        for (int i = order.Count - 1; i >= 0; i--)
+        {
+            try
+            {
+                var di = new DirectoryInfo(order[i]);
+                if ((di.Attributes & FileAttributes.ReadOnly) != 0) di.Attributes &= ~FileAttributes.ReadOnly;
+                di.Delete(false);
+                st.Result.CompletedItems++;
+            }
+            catch (Exception ex)
+            {
+                if (Directory.Exists(order[i])) st.Error(order[i], ex);
+            }
+            st.DoneItems++;
+        }
+    }
+}

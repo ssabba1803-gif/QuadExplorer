@@ -1,0 +1,53 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore
+        run: dotnet restore QuadExplorer.sln
+
+      - name: Build (Release)
+        run: dotnet build QuadExplorer.sln -c Release --no-restore
+
+      - name: Test
+        run: dotnet test tests/QuadExplorer.Tests/QuadExplorer.Tests.csproj -c Release --no-build --logger "trx;LogFileName=test-results.trx"
+
+      - name: Publish single-file exe (win-x64, self-contained)
+        run: >
+          dotnet publish src/QuadExplorer/QuadExplorer.csproj -c Release -r win-x64
+          -p:PublishSingleFile=true -p:SelfContained=true
+          -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+          -p:PublishTrimmed=false -p:DebugType=embedded
+          -o publish
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuadExplorer-win-x64
+          path: publish/QuadExplorer.exe
+          if-no-files-found: error
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: tests/QuadExplorer.Tests/TestResults/*.trx
+          if-no-files-found: ignore
