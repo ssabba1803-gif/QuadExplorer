@@ -87,12 +87,24 @@
                             <GridViewColumn.CellTemplate>
                                 <DataTemplate>
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBlock x:Name="Icon" Text="{Binding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="13" Width="20" VerticalAlignment="Center" Foreground="{StaticResource FileIconBrush}" />
+                                        <Grid Width="20" VerticalAlignment="Center">
+                                            <TextBlock x:Name="Icon" Text="{Binding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="13" HorizontalAlignment="Left" VerticalAlignment="Center" Foreground="{StaticResource FileIconBrush}" />
+                                            <Image x:Name="ExcelIcon" Source="{StaticResource ExcelIconImage}" Width="14" Height="14" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed" />
+                                            <Image x:Name="PptIcon" Source="{StaticResource PowerPointIconImage}" Width="14" Height="14" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed" />
+                                        </Grid>
                                         <TextBlock local:Highlight.Text="{Binding Name}" local:Highlight.Query="{Binding HighlightQuery, RelativeSource={RelativeSource AncestorType=local:ExplorerPanel}}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                     <DataTemplate.Triggers>
                                         <DataTrigger Binding="{Binding IsDirectory}" Value="True">
                                             <Setter TargetName="Icon" Property="Foreground" Value="{StaticResource FolderIconBrush}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IconKind}" Value="Excel">
+                                            <Setter TargetName="Icon" Property="Visibility" Value="Collapsed" />
+                                            <Setter TargetName="ExcelIcon" Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IconKind}" Value="PowerPoint">
+                                            <Setter TargetName="Icon" Property="Visibility" Value="Collapsed" />
+                                            <Setter TargetName="PptIcon" Property="Visibility" Value="Visible" />
                                         </DataTrigger>
                                     </DataTemplate.Triggers>
                                 </DataTemplate>

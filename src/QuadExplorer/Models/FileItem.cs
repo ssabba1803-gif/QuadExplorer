@@ -76,6 +76,38 @@ public sealed class FileItem : INotifyPropertyChanged
     /// <summary>아이콘 글꼴(Segoe Fluent Icons / Segoe MDL2 Assets) 문자.</summary>
     public string Glyph => IsPlaceholder ? string.Empty : IsDirectory ? (IsReparsePoint ? "\uE71B" : "\uE8B7") : "\uE7C3";
 
+    /// <summary>전용 벡터 아이콘으로 그릴 파일 종류(엑셀·파워포인트). 폴더·빈 행은 기본 글꼴 아이콘.</summary>
+    public FileIconKind IconKind => IsPlaceholder || IsDirectory ? FileIconKind.Default : GetIconKind(Extension);
+
+    /// <summary>확장자로 엑셀·파워포인트 파일을 구분한다(대소문자 무시).</summary>
+    public static FileIconKind GetIconKind(string? extension)
+    {
+        switch ((extension ?? string.Empty).Trim().ToLowerInvariant())
+        {
+            case ".xls":
+            case ".xlsx":
+            case ".xlsm":
+            case ".xlsb":
+            case ".xlt":
+            case ".xltx":
+            case ".xltm":
+            case ".csv":
+                return FileIconKind.Excel;
+            case ".ppt":
+            case ".pptx":
+            case ".pptm":
+            case ".pps":
+            case ".ppsx":
+            case ".ppsm":
+            case ".pot":
+            case ".potx":
+            case ".potm":
+                return FileIconKind.PowerPoint;
+            default:
+                return FileIconKind.Default;
+        }
+    }
+
     private CompareStatus _compareStatus;
     public CompareStatus CompareStatus
     {

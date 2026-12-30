@@ -494,6 +494,30 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>즐겨찾기 옆의 1·2·3·4 버튼: 그 번호의 패널을 활성화하고 즐겨찾기 폴더를 연다.</summary>
+    private async void OnFavoritePanelClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not FavoriteItem fav) return;
+        if (!int.TryParse(fe.Tag as string, out int number) || number < 1 || number > 4) return;
+        await OpenFavoriteInPanelAsync(fav, number);
+    }
+
+    /// <summary>즐겨찾기 폴더를 지정한 패널(1~4)에서 연다. 폴더가 사라졌으면 즐겨찾기에서 지울지 묻는다.</summary>
+    private async Task OpenFavoriteInPanelAsync(FavoriteItem fav, int panelNumber)
+    {
+        string favPath = fav.Path;
+        if (!await Task.Run(() => SafeExists(favPath)))
+        {
+            if (MessageDialog.Confirm(this, "즐겨찾기", "폴더를 찾을 수 없습니다. 즐겨찾기에서 제거할까요?", "제거", fav.Path))
+                _s.Favorites.Remove(fav.Path);
+            return;
+        }
+        ExplorerPanel target = _panels[panelNumber - 1];
+        ActivateAndFocus(target);
+        await target.NavigateAsync(fav.Path);
+        target.FocusList();
+    }
+
     private void OnFavoriteRightClick(object sender, MouseButtonEventArgs e)
     {
         if (sender is not FrameworkElement fe || fe.Tag is not FavoriteItem fav) return;
@@ -509,12 +533,8 @@ public partial class MainWindow : Window
         Add("활성 패널에서 열기", async () => await _active.NavigateAsync(fav.Path));
         for (int i = 0; i < 4; i++)
         {
-            int pi = i;
-            Add($"패널 {i + 1}에서 열기", async () =>
-            {
-                ActivateAndFocus(_panels[pi]);
-                await _panels[pi].NavigateAsync(fav.Path);
-            });
+            int number = i + 1;
+            Add($"패널 {number}에서 열기", async () => await OpenFavoriteInPanelAsync(fav, number));
         }
         menu.Items.Add(new Separator());
         Add("왼쪽으로 이동", () => _s.Favorites.Move(index, index - 1), index > 0);
