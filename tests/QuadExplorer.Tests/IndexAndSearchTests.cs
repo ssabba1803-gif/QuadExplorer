@@ -76,7 +76,7 @@ public class IndexAndSearchTests
         string root = tmp.Dir("root");
         tmp.File("root/100%_done.txt");
         tmp.File("root/1000_done.txt");
-        tmp.File("root/a\"quote\".txt");
+        tmp.File(OperatingSystem.IsWindows() ? "root/a'quote'.txt" : "root/a\"quote\".txt");
         var (db, idx, search) = Create(tmp, root);
         using (db)
         {
@@ -84,7 +84,7 @@ public class IndexAndSearchTests
             List<string> r = Names(search, "0%_");
             Assert.Single(r);
             Assert.Equal("100%_done.txt", r[0]);
-            Assert.Single(Names(search, "\"quote\""));
+            Assert.Single(Names(search, OperatingSystem.IsWindows() ? "'quote'" : "\"quote\""));
         }
     }
 

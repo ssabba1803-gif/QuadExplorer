@@ -117,11 +117,20 @@ public sealed class DatabaseService : IDisposable
     {
         EnsureProvider();
         var conn = new SqliteConnection(ConnectionString);
-        conn.Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=5000; PRAGMA cache_size=-8000; PRAGMA foreign_keys=OFF;";
-        cmd.ExecuteNonQuery();
-        return conn;
+        try
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=5000; PRAGMA cache_size=-8000; PRAGMA foreign_keys=OFF;";
+            cmd.ExecuteNonQuery();
+            return conn;
+        }
+        catch
+        {
+            // 실패한 연결을 닫지 않으면 Windows에서 파일이 잠겨 손상 DB를 격리(이동)할 수 없다.
+            conn.Dispose();
+            throw;
+        }
     }
 
     public SqliteConnection Writer
