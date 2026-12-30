@@ -63,14 +63,16 @@ public sealed class FileSystemService
         var items = new List<FileItem>();
         try
         {
-            var dir = new DirectoryInfo(PathUtil.ToIo(path));
-            if (!dir.Exists) return new DirectoryListing(path, items, "폴더를 찾을 수 없습니다.");
+            string io = PathUtil.ToIo(path);
+            if (!Directory.Exists(io)) return new DirectoryListing(path, items, "폴더를 찾을 수 없습니다.");
             int n = 0;
-            foreach (FileSystemInfo fsi in dir.EnumerateFileSystemInfos("*", CreateOptions()))
+            // FileSystemInfo 객체를 만들지 않고 FindNextFile 결과에서 바로 FileItem을 만든다(5만 개 폴더에서 임시 할당을 크게 줄임).
+            var entries = new System.IO.Enumeration.FileSystemEnumerable<FileItem>(io,
+                (ref System.IO.Enumeration.FileSystemEntry e) => ToItem(ref e), CreateOptions());
+            foreach (FileItem item in entries)
             {
                 if ((++n & 255) == 0) ct.ThrowIfCancellationRequested();
-                FileItem? item = ToItem(fsi);
-                if (item != null) items.Add(item);
+                items.Add(item);
             }
             return new DirectoryListing(path, items, null) { FreeBytes = ShellNative.GetFreeSpace(PathUtil.ToIo(path)) };
         }
@@ -86,6 +88,16 @@ public sealed class FileSystemService
 
     public Task<DirectoryListing> ListDirectoryAsync(string path, CancellationToken ct) =>
         Task.Run(() => ListDirectory(path, ct), ct);
+
+    private static FileItem ToItem(ref System.IO.Enumeration.FileSystemEntry e)
+    {
+        FileAttributes attr = e.Attributes;
+        bool isDir = e.IsDirectory;
+        DateTime? modified;
+        try { modified = e.LastWriteTimeUtc.LocalDateTime; } catch (Exception) { modified = null; }
+        return new FileItem(e.FileName.ToString(), PathUtil.FromIo(e.ToFullPath()), isDir, isDir ? null : e.Length, modified,
+            (attr & FileAttributes.ReparsePoint) != 0);
+    }
 
     internal static FileItem? ToItem(FileSystemInfo fsi)
     {

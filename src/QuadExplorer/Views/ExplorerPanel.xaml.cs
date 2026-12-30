@@ -275,7 +275,7 @@ public partial class ExplorerPanel : UserControl
         {
             int shown = _items.Count;
             int panel = Index + 1;
-            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, () => AppDebug.LogMemory($"listed panel{panel}: {shown} items"));
+            _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, () => AppDebug.LogMemory($"listed panel{panel}: {shown} items"));
         }
         ShowOverlay(listing.Error != null ? "이 폴더에 접근할 수 없습니다.\n" + listing.Error : (_items.Count == 0 ? "빈 폴더입니다." : null));
 
@@ -539,7 +539,7 @@ public partial class ExplorerPanel : UserControl
             List.Focus();
             if (input.Length == 0) return;
             string target = PathUtil.Normalize(input);
-            if (PathUtil.FileExists(target))
+            if (await Task.Run(() => PathUtil.FileExists(target)).ConfigureAwait(true))
             {
                 string? parent = Path.GetDirectoryName(target);
                 if (parent != null) await NavigateAsync(parent, Path.GetFileName(target));
@@ -1071,13 +1071,14 @@ public partial class ExplorerPanel : UserControl
         if (r == null) return;
         if (IsSearchMode && _searchItems != null)
         {
-            foreach (string p in paths)
+            // 삭제된 항목만 결과에서 뺀다. 존재 확인은 백그라운드에서(수천 개·네트워크 경로에서도 UI가 멈추지 않게).
+            ObservableCollection<FileItem> results = _searchItems;
+            HashSet<string> gone = await Task.Run(() => new HashSet<string>(
+                paths.Where(p => !PathUtil.FileExists(p) && !PathUtil.DirExists(p)), StringComparer.OrdinalIgnoreCase)).ConfigureAwait(true);
+            if (gone.Count > 0 && ReferenceEquals(results, _searchItems))
             {
-                if (!PathUtil.FileExists(p) && !PathUtil.DirExists(p))
-                {
-                    FileItem? it = _searchItems.FirstOrDefault(i => string.Equals(i.FullPath, p, StringComparison.OrdinalIgnoreCase));
-                    if (it != null) _searchItems.Remove(it);
-                }
+                for (int i = results.Count - 1; i >= 0; i--)
+                    if (gone.Contains(results[i].FullPath)) results.RemoveAt(i);
             }
             UpdateFooter();
         }

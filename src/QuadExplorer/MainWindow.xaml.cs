@@ -92,7 +92,7 @@ public partial class MainWindow : Window
             _deviceDebounce.Stop();
             FolderTree.LoadDrives();
             _s.Indexing.NotifyDeviceChange();
-            foreach (ExplorerPanel p in _panels) if (p.CurrentFolder != null && !PathUtil.DirExists(p.CurrentFolder)) p.Refresh();
+            foreach (ExplorerPanel p in _panels) _ = RefreshIfGoneAsync(p);
         };
 
         _treeFollow = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
@@ -170,13 +170,39 @@ public partial class MainWindow : Window
     /// <summary>
     /// 패널 시작 경로: 저장된 경로 → (없거나 사라졌으면) 즐겨찾기 순서대로(패널 1 = 즐겨찾기 1 …) → D:\ → 사용자 폴더.
     /// </summary>
-    private string ResolveInitialPath(int index)
+    private Task<string> ResolveInitialPathAsync(int index)
     {
+        // 후보는 UI 스레드에서 모으고, 존재 확인(끊긴 네트워크 경로면 수십 초 걸릴 수 있음)은 백그라운드에서 한다.
         string? saved = _s.Settings.Current.Panels[index].Path;
-        if (!string.IsNullOrWhiteSpace(saved) && SafeExists(saved)) return saved;
         IReadOnlyList<string> favs = _s.Favorites.Paths;
-        if (index < favs.Count && SafeExists(favs[index])) return favs[index];
-        return ExplorerPanel.DefaultFolder();
+        string? fav = index < favs.Count ? favs[index] : null;
+        return Task.Run(() =>
+        {
+            if (!string.IsNullOrWhiteSpace(saved) && SafeExists(saved)) return saved;
+            if (fav != null && SafeExists(fav)) return fav;
+            return ExplorerPanel.DefaultFolder();
+        });
+    }
+
+    /// <summary>패널이 보던 폴더가 사라졌으면 시작 경로로 바꾼다. 확인은 백그라운드, 그 사이 사용자가 이동했으면 건드리지 않는다.</summary>
+    private async Task RevalidatePanelAsync(int index)
+    {
+        ExplorerPanel p = _panels[index];
+        if (p.IsSearchMode) return;
+        string? folder = p.CurrentFolder;
+        bool ok = folder != null && await Task.Run(() => SafeExists(folder)).ConfigureAwait(true);
+        if (ok || p.IsSearchMode || !string.Equals(p.CurrentFolder, folder, StringComparison.Ordinal)) return;
+        string target = await ResolveInitialPathAsync(index).ConfigureAwait(true);
+        if (p.IsSearchMode || !string.Equals(p.CurrentFolder, folder, StringComparison.Ordinal)) return;
+        await p.NavigateAsync(target);
+    }
+
+    private static async Task RefreshIfGoneAsync(ExplorerPanel p)
+    {
+        string? folder = p.CurrentFolder;
+        if (folder == null) return;
+        bool exists = await Task.Run(() => SafeExists(folder)).ConfigureAwait(true);
+        if (!exists && string.Equals(p.CurrentFolder, folder, StringComparison.Ordinal)) p.Refresh();
     }
 
     private static bool SafeExists(string path)
@@ -188,8 +214,11 @@ public partial class MainWindow : Window
     {
         int active = _s.Settings.Current.ActivePanel;
         SetActive(_panels[Math.Clamp(active, 0, 3)]);
+        var resolve = new Task<string>[4];
+        for (int i = 0; i < 4; i++) resolve[i] = ResolveInitialPathAsync(i);
+        string[] targets = await Task.WhenAll(resolve);
         var tasks = new List<Task>();
-        for (int i = 0; i < 4; i++) tasks.Add(_panels[i].NavigateAsync(ResolveInitialPath(i)));
+        for (int i = 0; i < 4; i++) tasks.Add(_panels[i].NavigateAsync(targets[i]));
         await Task.WhenAll(tasks);
     }
 
@@ -453,7 +482,8 @@ public partial class MainWindow : Window
     {
         if (sender is FrameworkElement fe && fe.Tag is FavoriteItem fav)
         {
-            if (!SafeExists(fav.Path))
+            string favPath = fav.Path;
+            if (!await Task.Run(() => SafeExists(favPath)))
             {
                 if (MessageDialog.Confirm(this, "즐겨찾기", "폴더를 찾을 수 없습니다. 즐겨찾기에서 제거할까요?", "제거", fav.Path))
                     _s.Favorites.Remove(fav.Path);
@@ -726,7 +756,7 @@ public partial class MainWindow : Window
         for (int i = 0; i < 4; i++)
         {
             if (i == 0 && Panel1.IsSearchMode) Panel1.ExitSearch();
-            await _panels[i].NavigateAsync(ResolveInitialPath(i));
+            await _panels[i].NavigateAsync(await ResolveInitialPathAsync(i));
         }
         _s.Settings.Save();
     }
@@ -771,12 +801,7 @@ public partial class MainWindow : Window
         if (wasHidden)
         {
             // 사라진 경로는 즐겨찾기 → D:\ → 사용자 폴더 순으로 대체
-            for (int i = 0; i < 4; i++)
-            {
-                ExplorerPanel p = _panels[i];
-                if (p.IsSearchMode) continue;
-                if (p.CurrentFolder == null || !SafeExists(p.CurrentFolder)) _ = p.NavigateAsync(ResolveInitialPath(i));
-            }
+            for (int i = 0; i < 4; i++) _ = RevalidatePanelAsync(i);
             int active = Math.Clamp(_s.Settings.Current.ActivePanel, 0, 3);
             SetActive(_panels[active]);
         }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
@@ -49,7 +50,21 @@ public sealed class SearchService
         _db = db;
     }
 
-    public static string NormalizeQuery(string? query) => (query ?? string.Empty).Trim().ToLowerInvariant();
+    /// <summary>
+    /// 검색어 정규화: 제어 문자(U+0000~U+001F, U+007F)는 파일 이름에 올 수 없으므로 지운다.
+    /// 특히 NUL이 들어가면 SQLite가 FTS 구문을 중간에서 잘라 "unterminated string" 오류가 났다(퍼즈 테스트로 발견).
+    /// </summary>
+    public static string NormalizeQuery(string? query)
+    {
+        string q = query ?? string.Empty;
+        bool hasControl = false;
+        foreach (char c in q)
+        {
+            if (c < 32 || c == 127) { hasControl = true; break; }
+        }
+        if (hasControl) q = new string(q.Where(c => c >= 32 && c != 127).ToArray());
+        return q.Trim().ToLowerInvariant();
+    }
 
     public static int TextLength(string s) => new StringInfo(s).LengthInTextElements;
 
