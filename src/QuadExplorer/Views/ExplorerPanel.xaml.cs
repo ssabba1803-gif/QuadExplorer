@@ -441,10 +441,15 @@ public partial class ExplorerPanel : UserControl
         }
     }
 
+    private int _refreshQueued;
+
     private void ScheduleRefresh()
     {
+        // 감시 이벤트는 파일 하나마다 여러 번 온다(수천 개 복사 시 수만 번). 이미 UI 스레드에 예약돼 있으면 더 쌓지 않는다.
+        if (Interlocked.Exchange(ref _refreshQueued, 1) == 1) return;
         Dispatcher.BeginInvoke(() =>
         {
+            Volatile.Write(ref _refreshQueued, 0);
             _refreshDebounce.Stop();
             _refreshDebounce.Start();
         });
