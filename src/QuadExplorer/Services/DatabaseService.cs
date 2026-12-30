@@ -501,9 +501,12 @@ WHERE path_lower >= $lo AND path_lower < $hi"))
         return Convert.ToInt64(cmd.ExecuteScalar());
     }
 
+    /// <summary>색인 항목 수(어느 스레드에서든 호출 가능: 별도 읽기 연결, 커밋된 내용 기준).</summary>
     public long CountEntries()
     {
-        using var cmd = Cmd(null, "SELECT count(*) FROM entries");
+        using SqliteConnection conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT count(*) FROM entries";
         return Convert.ToInt64(cmd.ExecuteScalar());
     }
 

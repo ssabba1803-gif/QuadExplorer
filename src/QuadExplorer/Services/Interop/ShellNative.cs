@@ -34,6 +34,24 @@ internal static class ShellNative
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool ShellExecuteEx(ref SHELLEXECUTEINFO lpExecInfo);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetDiskFreeSpaceExW(string lpDirectoryName, out ulong freeBytesAvailable, out ulong totalBytes, out ulong totalFreeBytes);
+
+    /// <summary>폴더가 있는 볼륨의 사용 가능 공간(사용자 할당량 반영). 알 수 없으면 null.</summary>
+    public static long? GetFreeSpace(string folder)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        try
+        {
+            string dir = folder.EndsWith('\\') ? folder : folder + "\\";
+            return GetDiskFreeSpaceExW(dir, out ulong free, out _, out _) ? (long)Math.Min(free, long.MaxValue) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     public static bool ShowProperties(string path)
     {
         if (!OperatingSystem.IsWindows()) return false;

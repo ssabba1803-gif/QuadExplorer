@@ -331,10 +331,12 @@ public static class FileDiffService
 
     public static FileDiffDocument Load(string leftPath, string rightPath, CancellationToken ct)
     {
+        leftPath = PathUtil.ToIo(leftPath);
+        rightPath = PathUtil.ToIo(rightPath);
         var lf = new FileInfo(leftPath);
         var rf = new FileInfo(rightPath);
         if (!lf.Exists || !rf.Exists)
-            return new FileDiffDocument { LeftPath = leftPath, RightPath = rightPath, Message = "파일을 찾을 수 없습니다." };
+            return new FileDiffDocument { LeftPath = PathUtil.FromIo(leftPath), RightPath = PathUtil.FromIo(rightPath), Message = "파일을 찾을 수 없습니다." };
 
         byte[] lHead = ReadHead(leftPath, 8192, out int lHeadLen);
         byte[] rHead = ReadHead(rightPath, 8192, out int rHeadLen);
@@ -347,8 +349,8 @@ public static class FileDiffService
             string msg = r.Equal ? $"{kind}: 같음" : $"{kind}: 다름 — 처음 다른 위치 0x{r.FirstDifferenceOffset:X} ({r.FirstDifferenceOffset:N0}바이트)";
             return new FileDiffDocument
             {
-                LeftPath = leftPath,
-                RightPath = rightPath,
+                LeftPath = PathUtil.FromIo(leftPath),
+                RightPath = PathUtil.FromIo(rightPath),
                 IsBinary = true,
                 BinaryEqual = r.Equal,
                 FirstDifferenceOffset = r.FirstDifferenceOffset,
@@ -356,8 +358,8 @@ public static class FileDiffService
             };
         }
 
-        byte[] lb = File.ReadAllBytes(leftPath);
-        byte[] rb = File.ReadAllBytes(rightPath);
+        byte[] lb = ReadAllShared(leftPath);
+        byte[] rb = ReadAllShared(rightPath);
         ct.ThrowIfCancellationRequested();
         string lt = EncodingDetector.Decode(lb, lb.Length, out string lEnc);
         string rt = EncodingDetector.Decode(rb, rb.Length, out string rEnc);
@@ -375,14 +377,23 @@ public static class FileDiffService
         }
         return new FileDiffDocument
         {
-            LeftPath = leftPath,
-            RightPath = rightPath,
+            LeftPath = PathUtil.FromIo(leftPath),
+            RightPath = PathUtil.FromIo(rightPath),
             LeftEncoding = lEnc,
             RightEncoding = rEnc,
             Lines = lines,
             DifferenceCount = diffBlocks,
             Message = diffBlocks == 0 ? (lb.AsSpan().SequenceEqual(rb) ? "두 파일이 같습니다." : "텍스트 내용은 같습니다(인코딩 또는 줄바꿈 차이).") : null,
         };
+    }
+
+    /// <summary>다른 프로그램이 쓰는 중인 파일(로그 등)도 읽을 수 있게 공유 모드로 전부 읽는다.</summary>
+    private static byte[] ReadAllShared(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var ms = new MemoryStream(fs.CanSeek ? (int)Math.Min(fs.Length, int.MaxValue) : 0);
+        fs.CopyTo(ms);
+        return ms.ToArray();
     }
 
     private static byte[] ReadHead(string path, int size, out int length)

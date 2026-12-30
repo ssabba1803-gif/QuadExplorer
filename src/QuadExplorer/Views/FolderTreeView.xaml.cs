@@ -48,7 +48,26 @@ public partial class FolderTreeView : UserControl
     private async void OnExpandRequested(TreeNode node)
     {
         if (!_roots.Contains(node) && !IsDescendantOfRoots(node)) return;
-        if (node.IsLoaded || node.IsLoading) return;
+        try
+        {
+            await EnsureLoadedAsync(node, quiet: false);
+        }
+        catch (Exception)
+        {
+            // EnsureLoadedAsync가 상태를 정리하고 안내한다.
+        }
+    }
+
+    private Task EnsureLoadedAsync(TreeNode node, bool quiet)
+    {
+        if (node.IsLoaded) return Task.CompletedTask;
+        if (node.LoadTask != null) return node.LoadTask;
+        node.LoadTask = LoadChildrenAsync(node, quiet);
+        return node.LoadTask;
+    }
+
+    private async Task LoadChildrenAsync(TreeNode node, bool quiet)
+    {
         node.IsLoading = true;
         try
         {
@@ -66,12 +85,76 @@ public partial class FolderTreeView : UserControl
             // 드라이브 준비 안 됨·권한 없음: 접고 다시 펼치면 재시도
             node.ResetToUnloaded();
             node.IsExpanded = false;
-            AppStatus.Show($"폴더를 열 수 없습니다: {node.FullPath} ({PathUtil.DescribeError(ex)})");
+            if (!quiet) AppStatus.Show($"폴더를 열 수 없습니다: {node.FullPath} ({PathUtil.DescribeError(ex)})");
         }
         finally
         {
             node.IsLoading = false;
+            node.LoadTask = null;
         }
+    }
+
+    private int _revealVersion;
+
+    /// <summary>
+    /// 활성 패널의 경로를 트리에서 펼쳐 선택한다(트리가 활성 패널을 따라감). 실패해도 조용히 멈춘다.
+    /// 새 요청이 오면 이전 요청은 중단한다.
+    /// </summary>
+    public async void RevealPath(string? path)
+    {
+        int version = ++_revealVersion;
+        if (string.IsNullOrEmpty(path) || !IsVisible) return;
+        try
+        {
+            string target = PathUtil.Normalize(path);
+            TreeNode? node = _roots.FirstOrDefault(r => PathUtil.IsSameOrDescendant(target, r.FullPath));
+            if (node == null) return;
+            while (!PathUtil.PathEquals(node.FullPath, target))
+            {
+                await EnsureLoadedAsync(node, quiet: true);
+                if (version != _revealVersion || !node.IsLoaded) return;
+                node.IsExpanded = true;
+                TreeNode? next = node.Children.FirstOrDefault(c => !c.IsDummy && PathUtil.IsSameOrDescendant(target, c.FullPath));
+                if (next == null) break; // 숨김 폴더 등 트리에 없는 경로: 가장 가까운 상위까지만
+                node = next;
+            }
+            if (version != _revealVersion) return;
+            node.IsSelected = true;
+            await Dispatcher.InvokeAsync(() => BringNodeIntoView(node), System.Windows.Threading.DispatcherPriority.Background);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void BringNodeIntoView(TreeNode node)
+    {
+        // 가상화된 트리에서 컨테이너가 이미 만들어진 경우에만 스크롤한다(깊은 경로 강제 실현은 비용이 크다).
+        ItemsControl parent = Tree;
+        foreach (TreeNode step in PathFromRoot(node))
+        {
+            if (parent.ItemContainerGenerator.ContainerFromItem(step) is not TreeViewItem tvi) return;
+            if (ReferenceEquals(step, node))
+            {
+                tvi.BringIntoView();
+                return;
+            }
+            parent = tvi;
+        }
+    }
+
+    private IEnumerable<TreeNode> PathFromRoot(TreeNode node)
+    {
+        var chain = new List<TreeNode>();
+        TreeNode? root = _roots.FirstOrDefault(r => PathUtil.IsSameOrDescendant(node.FullPath, r.FullPath));
+        TreeNode? cur = root;
+        while (cur != null)
+        {
+            chain.Add(cur);
+            if (ReferenceEquals(cur, node)) break;
+            cur = cur.Children.FirstOrDefault(c => !c.IsDummy && PathUtil.IsSameOrDescendant(node.FullPath, c.FullPath));
+        }
+        return chain;
     }
 
     private bool IsDescendantOfRoots(TreeNode node)

@@ -15,16 +15,89 @@ public static class PathUtil
 
     public static string ToLowerKey(string path) => path.ToLowerInvariant();
 
+    private const string ExtendedPrefix = @"\\?\";
+    private const string ExtendedUncPrefix = @"\\?\UNC\";
+
+    /// <summary>
+    /// 실제 파일 시스템 호출용 경로. Win32 경로 정규화는 이름 끝의 마침표·공백을 지우므로("a." → "a")
+    /// 그런 이름이나 긴 경로는 \\?\ 접두사를 붙여 그대로 전달한다. Windows가 아니면 그대로 돌려준다.
+    /// </summary>
+    public static string ToIo(string path)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(path)) return path;
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal)) return path;
+        if (!NeedsExtended(path)) return path;
+        string p = path.Replace('/', '\\');
+        if (!Path.IsPathFullyQualified(p)) return path;
+        if (p.StartsWith(@"\\", StringComparison.Ordinal)) return ExtendedUncPrefix + p.Substring(2);
+        return ExtendedPrefix + p;
+    }
+
+    /// <summary>ToIo의 반대: \\?\ 접두사를 떼어 화면·비교용 경로로 만든다.</summary>
+    public static string FromIo(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return path;
+        if (path.StartsWith(ExtendedUncPrefix, StringComparison.OrdinalIgnoreCase)) return @"\\" + path.Substring(ExtendedUncPrefix.Length);
+        if (path.StartsWith(ExtendedPrefix, StringComparison.Ordinal)) return path.Substring(ExtendedPrefix.Length);
+        return path;
+    }
+
+    private static bool NeedsExtended(string path)
+    {
+        if (path.Length >= 240) return true;
+        int start = 0;
+        for (int i = 0; i <= path.Length; i++)
+        {
+            if (i == path.Length || path[i] == '\\' || path[i] == '/')
+            {
+                int len = i - start;
+                if (len > 0)
+                {
+                    char last = path[i - 1];
+                    bool dotSegment = (len == 1 && path[start] == '.') || (len == 2 && path[start] == '.' && path[start + 1] == '.');
+                    if (!dotSegment && (last == '.' || last == ' ')) return true;
+                }
+                start = i + 1;
+            }
+        }
+        return false;
+    }
+
+    public static bool DirExists(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        try { return Directory.Exists(ToIo(path)); } catch (Exception) { return false; }
+    }
+
+    public static bool FileExists(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        try { return File.Exists(ToIo(path)); } catch (Exception) { return false; }
+    }
+
+    /// <summary>"."/".." 구간이나 겹친 구분자가 없는 완전한 경로인지(이때는 GetFullPath를 거치지 않아 끝 마침표·공백이 보존된다).</summary>
+    private static bool IsCleanFullPath(string p)
+    {
+        if (!Path.IsPathFullyQualified(p)) return false;
+        int from = p.StartsWith(@"\\", StringComparison.Ordinal) ? 2 : 0;
+        if (p.IndexOf(@"\\", from, StringComparison.Ordinal) >= 0) return false;
+        foreach (string seg in p.Split('\\'))
+        {
+            if (seg == "." || seg == "..") return false;
+        }
+        return true;
+    }
+
     /// <summary>끝의 구분자를 제거한다(루트 "D:\"는 유지).</summary>
     public static string Normalize(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return path;
-        string p = path.Trim().Trim('"');
+        string p = FromIo(path.Trim().Trim('"'));
         if (p.Length == 2 && p[1] == ':') p += Sep;
         if (OperatingSystem.IsWindows()) p = p.Replace('/', '\\');
         try
         {
-            p = Path.GetFullPath(p);
+            if (!(OperatingSystem.IsWindows() && IsCleanFullPath(p))) p = Path.GetFullPath(p);
         }
         catch (Exception)
         {

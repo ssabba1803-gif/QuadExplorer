@@ -22,6 +22,9 @@ public sealed class DirectoryListing
     public string Path { get; }
     public List<FileItem> Items { get; }
     public string? Error { get; }
+
+    /// <summary>볼륨의 사용 가능 공간(바이트). 알 수 없으면 null.</summary>
+    public long? FreeBytes { get; init; }
 }
 
 public sealed class DriveEntry
@@ -59,7 +62,7 @@ public sealed class FileSystemService
         var items = new List<FileItem>();
         try
         {
-            var dir = new DirectoryInfo(path);
+            var dir = new DirectoryInfo(PathUtil.ToIo(path));
             if (!dir.Exists) return new DirectoryListing(path, items, "폴더를 찾을 수 없습니다.");
             int n = 0;
             foreach (FileSystemInfo fsi in dir.EnumerateFileSystemInfos("*", CreateOptions()))
@@ -68,7 +71,7 @@ public sealed class FileSystemService
                 FileItem? item = ToItem(fsi);
                 if (item != null) items.Add(item);
             }
-            return new DirectoryListing(path, items, null);
+            return new DirectoryListing(path, items, null) { FreeBytes = ShellNative.GetFreeSpace(PathUtil.ToIo(path)) };
         }
         catch (OperationCanceledException)
         {
@@ -96,7 +99,7 @@ public sealed class FileSystemService
             }
             DateTime? modified = null;
             try { modified = fsi.LastWriteTime; } catch (Exception) { modified = null; }
-            return new FileItem(fsi.Name, fsi.FullName, isDir, size, modified, (attr & FileAttributes.ReparsePoint) != 0);
+            return new FileItem(fsi.Name, PathUtil.FromIo(fsi.FullName), isDir, size, modified, (attr & FileAttributes.ReparsePoint) != 0);
         }
         catch (Exception)
         {
@@ -108,8 +111,9 @@ public sealed class FileSystemService
     {
         try
         {
-            if (Directory.Exists(path)) return ToItem(new DirectoryInfo(path));
-            if (File.Exists(path)) return ToItem(new FileInfo(path));
+            string io = PathUtil.ToIo(path);
+            if (Directory.Exists(io)) return ToItem(new DirectoryInfo(io));
+            if (File.Exists(io)) return ToItem(new FileInfo(io));
         }
         catch (Exception)
         {
@@ -121,11 +125,11 @@ public sealed class FileSystemService
     public List<string> GetSubdirectories(string path, CancellationToken ct)
     {
         var result = new List<string>();
-        var dir = new DirectoryInfo(path);
+        var dir = new DirectoryInfo(PathUtil.ToIo(path));
         foreach (DirectoryInfo d in dir.EnumerateDirectories("*", CreateOptions()))
         {
             ct.ThrowIfCancellationRequested();
-            result.Add(d.FullName);
+            result.Add(PathUtil.FromIo(d.FullName));
         }
         result.Sort((a, b) => NaturalStringComparer.Instance.Compare(Path.GetFileName(a), Path.GetFileName(b)));
         return result;
@@ -135,7 +139,7 @@ public sealed class FileSystemService
     {
         try
         {
-            return new DirectoryInfo(path).EnumerateDirectories("*", CreateOptions()).Any();
+            return new DirectoryInfo(PathUtil.ToIo(path)).EnumerateDirectories("*", CreateOptions()).Any();
         }
         catch (Exception)
         {
@@ -201,6 +205,32 @@ public sealed class FileSystemService
         Process.Start(new ProcessStartInfo("rundll32.exe", $"shell32.dll,OpenAs_RunDLL {path}") { UseShellExecute = false })?.Dispose();
     }
 
+    /// <summary>폴더에서 터미널 열기. Windows Terminal(wt.exe)이 있으면 그것을, 없으면 PowerShell, cmd 순으로.</summary>
+    public static bool OpenTerminal(string folder)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        string dir = PathUtil.FromIo(folder);
+        var candidates = new (string file, string args)[]
+        {
+            ("wt.exe", $"-d \"{dir.TrimEnd('\\')}\\.\""),
+            ("powershell.exe", "-NoExit"),
+            ("cmd.exe", string.Empty),
+        };
+        foreach (var (file, args) in candidates)
+        {
+            try
+            {
+                using Process? p = Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true, WorkingDirectory = dir });
+                if (p != null || file == "wt.exe") return true;
+            }
+            catch (Exception)
+            {
+                // 다음 후보
+            }
+        }
+        return false;
+    }
+
     public static bool ShowProperties(string path)
     {
         return ShellNative.ShowProperties(path);
@@ -211,8 +241,9 @@ public sealed class FileSystemService
         string? error = PathUtil.ValidateName(name);
         if (error != null) throw new ArgumentException(error);
         string target = Path.Combine(parent, name);
-        if (Directory.Exists(target) || File.Exists(target)) throw new IOException("같은 이름의 항목이 이미 있습니다.");
-        Directory.CreateDirectory(target);
+        string io = PathUtil.ToIo(target);
+        if (Directory.Exists(io) || File.Exists(io)) throw new IOException("같은 이름의 항목이 이미 있습니다.");
+        Directory.CreateDirectory(io);
         return target;
     }
 
@@ -224,24 +255,26 @@ public sealed class FileSystemService
         string target = Path.Combine(parent, newName);
         if (string.Equals(path, target, StringComparison.Ordinal)) return target;
         bool caseOnly = string.Equals(path, target, StringComparison.OrdinalIgnoreCase);
-        bool isDir = Directory.Exists(path);
-        if (!caseOnly && (Directory.Exists(target) || File.Exists(target))) throw new IOException("같은 이름의 항목이 이미 있습니다.");
+        string ioSrc = PathUtil.ToIo(path), ioDst = PathUtil.ToIo(target);
+        bool isDir = Directory.Exists(ioSrc);
+        if (!isDir && !File.Exists(ioSrc)) throw new FileNotFoundException("원본 항목을 찾을 수 없습니다.", path);
+        if (!caseOnly && (Directory.Exists(ioDst) || File.Exists(ioDst))) throw new IOException("같은 이름의 항목이 이미 있습니다.");
         if (isDir)
         {
             if (caseOnly)
             {
-                string temp = Path.Combine(parent, "~qe_" + Guid.NewGuid().ToString("N"));
-                Directory.Move(path, temp);
-                Directory.Move(temp, target);
+                string temp = PathUtil.ToIo(Path.Combine(parent, "~qe_" + Guid.NewGuid().ToString("N")));
+                Directory.Move(ioSrc, temp);
+                Directory.Move(temp, ioDst);
             }
             else
             {
-                Directory.Move(path, target);
+                Directory.Move(ioSrc, ioDst);
             }
         }
         else
         {
-            File.Move(path, target);
+            File.Move(ioSrc, ioDst);
         }
         return target;
     }

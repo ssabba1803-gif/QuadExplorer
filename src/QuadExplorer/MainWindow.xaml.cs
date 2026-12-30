@@ -36,6 +36,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _searchDebounce;
     private readonly DispatcherTimer _statusRevert;
     private readonly DispatcherTimer _deviceDebounce;
+    private readonly DispatcherTimer _treeFollow;
     private readonly CompareController _compare;
     private ExplorerPanel _active;
     private HwndSource? _source;
@@ -59,6 +60,10 @@ public partial class MainWindow : Window
             System.Windows.Automation.AutomationProperties.SetAutomationId(p, "Panel" + (i + 1));
             p.ActivatedByUser += (_, _) => SetActive(p);
             p.OpenLocationRequested += OpenLocationInActivePanel;
+            p.Navigated += (panel, _, _) =>
+            {
+                if (ReferenceEquals(panel, _active)) ScheduleTreeFollow();
+            };
         }
         Panel1.SearchExited += _ =>
         {
@@ -87,7 +92,14 @@ public partial class MainWindow : Window
             _deviceDebounce.Stop();
             FolderTree.LoadDrives();
             _s.Indexing.NotifyDeviceChange();
-            foreach (ExplorerPanel p in _panels) if (p.CurrentFolder != null && !Directory.Exists(p.CurrentFolder)) p.Refresh();
+            foreach (ExplorerPanel p in _panels) if (p.CurrentFolder != null && !PathUtil.DirExists(p.CurrentFolder)) p.Refresh();
+        };
+
+        _treeFollow = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
+        _treeFollow.Tick += (_, _) =>
+        {
+            _treeFollow.Stop();
+            if (!_active.IsSearchMode && FolderTree.Visibility == Visibility.Visible) FolderTree.RevealPath(_active.CurrentFolder);
         };
 
         _compare = new CompareController(Panel1, Panel2, () => this);
@@ -169,7 +181,7 @@ public partial class MainWindow : Window
 
     private static bool SafeExists(string path)
     {
-        try { return Directory.Exists(path); } catch (Exception) { return false; }
+        try { return PathUtil.DirExists(path); } catch (Exception) { return false; }
     }
 
     private async void InitializePanels()
@@ -224,6 +236,15 @@ public partial class MainWindow : Window
         if (ReferenceEquals(_active, panel) && panel.IsActive) return;
         _active = panel;
         foreach (ExplorerPanel p in _panels) p.IsActive = ReferenceEquals(p, panel);
+        ScheduleTreeFollow();
+    }
+
+    /// <summary>폴더 트리가 활성 패널의 경로를 따라가도록(짧게 묶어서) 예약한다.</summary>
+    private void ScheduleTreeFollow()
+    {
+        if (_treeFollow == null) return;
+        _treeFollow.Stop();
+        _treeFollow.Start();
     }
 
     private void ActivateAndFocus(ExplorerPanel panel)
@@ -262,6 +283,12 @@ public partial class MainWindow : Window
         if (ctrl && key == Key.D)
         {
             ToggleCompare();
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && key == Key.H && !inText)
+        {
+            ToggleHidden();
             e.Handled = true;
             return;
         }
@@ -638,14 +665,7 @@ public partial class MainWindow : Window
             menu.Items.Add(mi);
             return mi;
         }
-        Add("숨김 파일 표시", () =>
-        {
-            _s.Settings.Current.ShowHidden = !_s.Settings.Current.ShowHidden;
-            _s.FileSystem.ShowHidden = _s.Settings.Current.ShowHidden;
-            _s.Settings.Save();
-            foreach (ExplorerPanel p in _panels) p.Refresh();
-            FolderTree.LoadDrives();
-        }, _s.Settings.Current.ShowHidden);
+        Add("숨김 파일 표시", ToggleHidden, _s.Settings.Current.ShowHidden, "Ctrl+H");
         Add("Windows 시작 시 실행 (F8로 열기)", () =>
         {
             if (AppOptions.Current.IsTestProfile)
@@ -678,6 +698,16 @@ public partial class MainWindow : Window
         menu.PlacementTarget = SettingsButton;
         menu.Placement = PlacementMode.Bottom;
         menu.IsOpen = true;
+    }
+
+    private void ToggleHidden()
+    {
+        _s.Settings.Current.ShowHidden = !_s.Settings.Current.ShowHidden;
+        _s.FileSystem.ShowHidden = _s.Settings.Current.ShowHidden;
+        _s.Settings.Save();
+        foreach (ExplorerPanel p in _panels) p.Refresh();
+        FolderTree.LoadDrives();
+        ShowTransientMessage(_s.Settings.Current.ShowHidden ? "숨김 파일을 표시합니다." : "숨김 파일을 숨깁니다.");
     }
 
     private async void ResetSettings()

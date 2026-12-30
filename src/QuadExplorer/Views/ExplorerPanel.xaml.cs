@@ -64,6 +64,7 @@ public partial class ExplorerPanel : UserControl
     private bool _searchSortDesc;
     private ScrollViewer? _scrollViewer;
     private bool _suppressSelectionEvent;
+    private long? _freeBytes;
 
     // 드래그 상태
     private Point _dragStart;
@@ -209,6 +210,7 @@ public partial class ExplorerPanel : UserControl
             {
                 _loadingIndicator.Stop();
                 LoadingText.Text = string.Empty;
+                _freeBytes = null;
             }
         }
         if (version != _loadVersion) return false;
@@ -256,6 +258,7 @@ public partial class ExplorerPanel : UserControl
         if (wasSearch && !IsSearchMode) LeaveSearchUi();
 
         CurrentFolder = path;
+        _freeBytes = listing.FreeBytes;
         UpdateAutomationLocation();
         _items = listing.Error == null ? listing.Items : new List<FileItem>();
         UpdateBreadcrumb(path);
@@ -282,7 +285,7 @@ public partial class ExplorerPanel : UserControl
 
     private static bool SafeDirectoryExists(string path)
     {
-        try { return Directory.Exists(path); } catch (Exception) { return false; }
+        try { return PathUtil.DirExists(path); } catch (Exception) { return false; }
     }
 
     private static string? FindExistingAncestor(string path)
@@ -519,7 +522,7 @@ public partial class ExplorerPanel : UserControl
             List.Focus();
             if (input.Length == 0) return;
             string target = PathUtil.Normalize(input);
-            if (File.Exists(target))
+            if (PathUtil.FileExists(target))
             {
                 string? parent = Path.GetDirectoryName(target);
                 if (parent != null) await NavigateAsync(parent, Path.GetFileName(target));
@@ -703,6 +706,7 @@ public partial class ExplorerPanel : UserControl
             if (selected.Any(i => !i.IsDirectory)) text += $" ({FileItem.FormatSizeHuman(bytes)})";
         }
         StatusText.Text = text;
+        LoadingText.Text = _freeBytes.HasValue && !_loadingIndicator.IsEnabled ? $"여유 공간 {FileItem.FormatSizeHuman(_freeBytes.Value)}" : LoadingText.Text;
     }
 
     private static string IndexNote()
@@ -1052,7 +1056,7 @@ public partial class ExplorerPanel : UserControl
         {
             foreach (string p in paths)
             {
-                if (!File.Exists(p) && !Directory.Exists(p))
+                if (!PathUtil.FileExists(p) && !PathUtil.DirExists(p))
                 {
                     FileItem? it = _searchItems.FirstOrDefault(i => string.Equals(i.FullPath, p, StringComparison.OrdinalIgnoreCase));
                     if (it != null) _searchItems.Remove(it);
@@ -1102,7 +1106,7 @@ public partial class ExplorerPanel : UserControl
         if (IsSearchMode || CurrentFolder == null) return;
         string folder = CurrentFolder;
         string initial = Path.GetFileName(PathUtil.MakeUniquePath(folder, "새 폴더", true));
-        string? name = InputDialog.Ask(OwnerWindow, "새 폴더", folder, initial, n => PathUtil.ValidateName(n) ?? (Directory.Exists(Path.Combine(folder, n)) || File.Exists(Path.Combine(folder, n)) ? "같은 이름의 항목이 이미 있습니다." : null));
+        string? name = InputDialog.Ask(OwnerWindow, "새 폴더", folder, initial, n => PathUtil.ValidateName(n) ?? (PathUtil.DirExists(Path.Combine(folder, n)) || PathUtil.FileExists(Path.Combine(folder, n)) ? "같은 이름의 항목이 이미 있습니다." : null));
         if (name == null) return;
         try
         {
@@ -1130,6 +1134,16 @@ public partial class ExplorerPanel : UserControl
         List<string> paths = GetSelectedPaths();
         if (paths.Count == 0 && CurrentFolder != null && !IsSearchMode) paths.Add(CurrentFolder);
         if (paths.Count > 0) ClipboardHelper.TrySetText(string.Join("\r\n", paths));
+    }
+
+    /// <summary>현재 폴더(또는 선택한 폴더)에서 터미널을 연다: Windows Terminal → PowerShell → cmd 순.</summary>
+    public void OpenTerminalHere()
+    {
+        List<FileItem> sel = GetSelectedItems();
+        string? folder = sel.Count == 1 && sel[0].IsDirectory ? sel[0].FullPath : (IsSearchMode ? (sel.Count > 0 ? Path.GetDirectoryName(sel[0].FullPath) : null) : CurrentFolder);
+        if (folder == null || !PathUtil.DirExists(folder)) return;
+        if (!FileSystemService.OpenTerminal(folder))
+            MessageDialog.Info(OwnerWindow, "터미널", "터미널을 열 수 없습니다.", folder);
     }
 
     public void AddSelectionToFavorites()
@@ -1185,6 +1199,13 @@ public partial class ExplorerPanel : UserControl
                 break;
             case Key.C when ctrl && !shift:
                 CopySelection(false);
+                break;
+            case Key.C when ctrl && shift:
+                CopyPathsToClipboard();
+                StatusText.Text = "경로를 복사했습니다.";
+                break;
+            case Key.T when ctrl && shift:
+                OpenTerminalHere();
                 break;
             case Key.X when ctrl:
                 CopySelection(true);
@@ -1435,7 +1456,8 @@ public partial class ExplorerPanel : UserControl
             string first = sel[0].FullPath;
             items.Add(new CustomMenuItem("파일 위치 열기", () => OpenLocationRequested?.Invoke(first)));
         }
-        items.Add(new CustomMenuItem("경로 복사", CopyPathsToClipboard));
+        items.Add(new CustomMenuItem("경로 복사\tCtrl+Shift+C", CopyPathsToClipboard));
+        items.Add(new CustomMenuItem("여기서 터미널 열기\tCtrl+Shift+T", OpenTerminalHere));
         bool canFav = sel.Any(i => i.IsDirectory) || (sel.Count == 0 && CurrentFolder != null && !IsSearchMode);
         if (canFav) items.Add(new CustomMenuItem("즐겨찾기에 추가", AddSelectionToFavorites));
         if (ExtraMenuItems != null)
@@ -1485,7 +1507,8 @@ public partial class ExplorerPanel : UserControl
         Add("삭제", () => DeleteSelection(false), any, "Delete");
         menu.Items.Add(new Separator());
         Add("새 폴더", CreateNewFolder, !IsSearchMode && CurrentFolder != null, "Ctrl+Shift+N");
-        Add("경로 복사", CopyPathsToClipboard, any || (!IsSearchMode && CurrentFolder != null));
+        Add("경로 복사", CopyPathsToClipboard, any || (!IsSearchMode && CurrentFolder != null), "Ctrl+Shift+C");
+        Add("여기서 터미널 열기", OpenTerminalHere, CurrentFolder != null || any, "Ctrl+Shift+T");
         Add("즐겨찾기에 추가", AddSelectionToFavorites, sel.Any(i => i.IsDirectory) || (!any && !IsSearchMode && CurrentFolder != null));
         if (ExtraMenuItems != null)
         {

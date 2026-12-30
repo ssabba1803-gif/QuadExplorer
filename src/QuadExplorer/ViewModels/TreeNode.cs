@@ -11,6 +11,7 @@ public sealed class TreeNode : INotifyPropertyChanged
     private static readonly TreeNode DummyNode = new();
 
     private bool _isExpanded;
+    private bool _isSelected;
     private string _name;
 
     private TreeNode()
@@ -58,6 +59,20 @@ public sealed class TreeNode : INotifyPropertyChanged
     }
 
     public bool HasDummyChild => Children.Count == 1 && Children[0].IsDummy;
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (_isSelected == value) return;
+            _isSelected = value;
+            OnPropertyChanged(nameof(IsSelected));
+        }
+    }
+
+    /// <summary>하위 폴더 로드 중인 작업(동시에 두 번 읽지 않도록).</summary>
+    internal System.Threading.Tasks.Task? LoadTask { get; set; }
 
     public bool IsExpanded
     {

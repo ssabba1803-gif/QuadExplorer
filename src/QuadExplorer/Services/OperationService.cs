@@ -81,6 +81,9 @@ public sealed class WindowsRecycleBin : IRecycleBin
 public sealed class OperationService
 {
     private const int LargeFileThreshold = 8 * 1024 * 1024;
+
+    /// <summary>진행률 보고 최소 간격(ms). 테스트에서 0으로 낮춰 취소 시점을 결정적으로 만든다.</summary>
+    internal static int ReportIntervalMs = 100;
     private const int BufferSize = 1024 * 1024;
 
     private readonly IRecycleBin _recycleBin;
@@ -116,13 +119,13 @@ public sealed class OperationService
         {
             if (Progress == null) return;
             DateTime now = DateTime.UtcNow;
-            if (!force && (now - LastReport).TotalMilliseconds < 100) return;
+            if (!force && (now - LastReport).TotalMilliseconds < ReportIntervalMs) return;
             LastReport = now;
-            Progress.Report(new OperationProgress(DoneItems, TotalItems, DoneBytes, TotalBytes, current));
+            Progress.Report(new OperationProgress(DoneItems, TotalItems, DoneBytes, TotalBytes, PathUtil.FromIo(current)));
         }
 
-        public void Error(string path, Exception ex) => Result.Errors.Add(new OperationError(path, PathUtil.DescribeError(ex)));
-        public void Error(string path, string message) => Result.Errors.Add(new OperationError(path, message));
+        public void Error(string path, Exception ex) => Result.Errors.Add(new OperationError(PathUtil.FromIo(path), PathUtil.DescribeError(ex)));
+        public void Error(string path, string message) => Result.Errors.Add(new OperationError(PathUtil.FromIo(path), message));
     }
 
     public OperationResult Run(OperationRequest request,
@@ -130,6 +133,10 @@ public sealed class OperationService
         IProgress<OperationProgress>? progress,
         CancellationToken ct)
     {
+        // 끝이 마침표·공백인 이름과 긴 경로도 다룰 수 있도록 실제 I/O는 \\?\ 경로로 한다(화면 표시는 원래 경로).
+        request = new OperationRequest(request.Kind, request.Sources.Select(PathUtil.ToIo), request.Destination == null ? null : PathUtil.ToIo(request.Destination));
+        Func<ConflictInfo, Task<ConflictDecision>> resolve = resolveConflict;
+        resolveConflict = info => resolve(info with { SourcePath = PathUtil.FromIo(info.SourcePath), DestinationPath = PathUtil.FromIo(info.DestinationPath) });
         var st = new State { Request = request, Resolve = resolveConflict, Progress = progress, Ct = ct };
         try
         {
@@ -156,6 +163,7 @@ public sealed class OperationService
             st.Error(request.Destination ?? string.Empty, ex);
         }
         st.Report(string.Empty, true);
+        for (int i = 0; i < st.Result.CreatedPaths.Count; i++) st.Result.CreatedPaths[i] = PathUtil.FromIo(st.Result.CreatedPaths[i]);
         return st.Result;
     }
 
@@ -690,7 +698,7 @@ public sealed class OperationService
                 }
                 else
                 {
-                    _recycleBin.Recycle(path);
+                    _recycleBin.Recycle(PathUtil.FromIo(path)); // 셸 API는 \\?\ 경로를 받지 않는다.
                     st.Result.CompletedItems++;
                 }
             }

@@ -227,7 +227,7 @@ public sealed class CompareController
         if (PathUtil.PathEquals(PathUtil.GetParent(to), from))
         {
             string candidate = Path.Combine(otherFolder, Path.GetFileName(to));
-            if (Directory.Exists(candidate)) target = candidate;
+            if (PathUtil.DirExists(candidate)) target = candidate;
         }
         else if (PathUtil.PathEquals(PathUtil.GetParent(from), to))
         {
