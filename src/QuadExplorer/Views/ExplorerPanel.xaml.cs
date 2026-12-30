@@ -1306,11 +1306,32 @@ public partial class ExplorerPanel : UserControl
             var list = new System.Collections.Specialized.StringCollection();
             list.AddRange(paths.ToArray());
             data.SetFileDropList(list);
-            DragDropEffects done = DragDrop.DoDragDrop(List, data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link);
-            AppDebug.Log($"drag end panel{Index + 1}: {done}");
+            int qcd = 0;
+            QueryContinueDragEventHandler? onQuery = null;
+            if (AppOptions.Current.IsTestProfile)
+            {
+                // 테스트 프로필에서만: OLE 드래그 루프가 왜 끝나는지 기록(처음 3번과 마지막)
+                onQuery = (_, qe) =>
+                {
+                    qcd++;
+                    if (qcd <= 3 || qe.Action != DragAction.Continue)
+                        AppDebug.Log($"drag query#{qcd} keys={qe.KeyStates} esc={qe.EscapePressed} action={qe.Action}");
+                };
+                List.QueryContinueDrag += onQuery;
+            }
+            try
+            {
+                DragDropEffects done = DragDrop.DoDragDrop(List, data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link);
+                AppDebug.Log($"drag end panel{Index + 1}: {done} (queries={qcd})");
+            }
+            finally
+            {
+                if (onQuery != null) List.QueryContinueDrag -= onQuery;
+            }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            AppDebug.Log($"drag failed panel{Index + 1}: {ex.GetType().Name}: {ex.Message}");
         }
         finally
         {

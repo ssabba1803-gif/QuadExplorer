@@ -285,7 +285,7 @@ public sealed class AppSession : IDisposable
             }, Short) ?? throw new InvalidOperationException("경로 입력 상자가 열리지 않았습니다.");
             box.AsTextBox().Text = path;
             box.Focus();
-            Keyboard.Press(VirtualKeyShort.RETURN);
+            Keyboard.Type(VirtualKeyShort.RETURN);
             Poll.Until(() => PathEq(Location(n), path), Long, $"패널 {n} → {path}");
         }, 3, Log);
     }
@@ -305,7 +305,7 @@ public sealed class AppSession : IDisposable
 
     public void Press(params VirtualKeyShort[] keys)
     {
-        if (keys.Length == 1) Keyboard.Press(keys[0]);
+        if (keys.Length == 1) Keyboard.Type(keys[0]); // 누르고 뗀다(Press만 하면 키가 눌린 채로 남음)
         else Keyboard.TypeSimultaneously(keys);
         Thread.Sleep(200);
     }

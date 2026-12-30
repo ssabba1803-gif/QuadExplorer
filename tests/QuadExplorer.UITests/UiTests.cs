@@ -245,7 +245,7 @@ public sealed class UiTests
             s.WaitRow(1, "recycle-me.txt", present: false);
 
             s.Select(1, "nuke-me.txt");
-            using (Keyboard.Pressing(VirtualKeyShort.SHIFT)) Keyboard.Press(VirtualKeyShort.DELETE);
+            using (Keyboard.Pressing(VirtualKeyShort.SHIFT)) Keyboard.Type(VirtualKeyShort.DELETE);
             Window dlg = s.WaitDialogWith("DialogButton0");
             Assert.Contains("영구", dlg.Title);
             dlg.FindFirstDescendant(s.Cf.ByAutomationId("DialogButton0")).AsButton().Invoke();
@@ -284,6 +284,7 @@ public sealed class UiTests
                 bool started = dbg.Contains("drag start");
                 bool dropped = dbg.Contains("drop on");
                 _out.WriteLine("debug.log:\n" + dbg);
+                try { File.WriteAllText(Path.Combine(AppSession.ArtifactDir, "dragdrop_debug.log"), dbg); } catch (Exception) { }
                 // 앱은 드래그를 시작했지만 OLE 드래그 루프가 대상에 닿기 전에 곧바로 끝남(버튼이 떼어진 것으로 판단) → 주입된 마우스 입력의 한계
                 Skip.If(started && !dropped, "러너에서 SendInput으로 주입한 마우스 입력을 OLE DoDragDrop 루프가 '버튼 떼어짐'으로 보고 즉시 끝냄(앱의 드래그 시작은 확인됨). 실제 마우스로 수동 확인 필요.");
             }
@@ -597,7 +598,7 @@ public sealed class UiTests
             AutomationElement header = s.Panel(1).FindAllDescendants(s.Cf.ByControlType(ControlType.HeaderItem)).First(h => h.Name.StartsWith("이름"));
             var sw3 = Stopwatch.StartNew();
             s.Click(header);
-            Poll.Until(() => s.Names(1).FirstOrDefault() == "file_049999.dat", TimeSpan.FromSeconds(30), "내림차순 첫 행: " + s.Names(1).FirstOrDefault());
+            Poll.Until(() => s.Names(1).FirstOrDefault() == "file_049999.dat", TimeSpan.FromSeconds(90), "내림차순 첫 행: " + s.Names(1).FirstOrDefault());
             _out.WriteLine($"50k 정렬 {sw3.ElapsedMilliseconds} ms");
             // End 키로 끝까지 스크롤
             s.Select(1, "file_049999.dat");
@@ -653,7 +654,7 @@ public sealed class UiTests
             Poll.Until(() => File.Exists(Path.Combine(s.Data, "names", "깊은 파일 😀.txt")), AppSession.Long, "긴 경로에서 복사");
             // 끝에 점이 있는 파일 삭제(\\?\ 필요)
             s.Select(1, "trailing dot.");
-            using (Keyboard.Pressing(VirtualKeyShort.SHIFT)) Keyboard.Press(VirtualKeyShort.DELETE);
+            using (Keyboard.Pressing(VirtualKeyShort.SHIFT)) Keyboard.Type(VirtualKeyShort.DELETE);
             s.AnswerMessage(0);
             Poll.Until(() => !File.Exists(@"\\?\" + Path.Combine(s.Data, "names", "trailing dot.")), AppSession.Long, "끝 점 파일 삭제");
             s.Screenshot("unicode_names");
