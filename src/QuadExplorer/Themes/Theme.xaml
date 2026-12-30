@@ -778,7 +778,7 @@
         <Setter Property="ResizeMode" Value="NoResize" />
         <Setter Property="ShowInTaskbar" Value="False" />
         <Setter Property="SizeToContent" Value="WidthAndHeight" />
-        <Setter Property="WindowStartupLocation" Value="CenterOwner" />
+        <!-- WindowStartupLocation은 의존성 속성이 아니어서 Style Setter로 지정하면 XAML 파싱이 실패한다(모든 대화상자가 열리지 않던 버그). 각 창에서 지정한다. -->
         <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="UseLayoutRounding" Value="True" />

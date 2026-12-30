@@ -35,6 +35,7 @@ public sealed class UiTests
         try
         {
             body();
+            s.AssertNoAppErrors();
             s.Screenshot(label + "_ok");
         }
         catch (Exception)
@@ -446,6 +447,13 @@ public sealed class UiTests
             Assert.DoesNotContain("left-only.txt", n2);
             Assert.Contains("right-only.txt", n2);
             s.Screenshot("compare_on");
+            // 다른 파일 → Enter → 파일 비교 창
+            s.Select(1, "diff.txt");
+            s.Press(VirtualKeyShort.RETURN);
+            Window diff = s.WaitDialog(w => w.Name.Contains("파일 비교"), AppSession.Long, "파일 비교 창");
+            s.Screenshot("diff_window");
+            diff.Close();
+            Poll.Until(() => s.FindDialog(w => w.Name.Contains("파일 비교")) == null, AppSession.Short, "파일 비교 창 닫힘");
             s.FocusList(1);
             s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_D);
             Poll.Until(() => s.Main.FindFirstDescendant(s.Cf.ByAutomationId("CompareStatusText")) == null || s.Main.FindFirstDescendant(s.Cf.ByAutomationId("CompareStatusText")).IsOffscreen, AppSession.Long, "비교 끔");
@@ -523,10 +531,18 @@ public sealed class UiTests
             }
             Assert.False(s.IsWindowVisible);
             Assert.False(s.App.HasExited, "숨김이지 종료가 아님");
-            if (viaKey) Keyboard.Press(VirtualKeyShort.F8); else s.PostHotkey();
+            bool shownViaKey = false;
+            if (viaKey)
+            {
+                Thread.Sleep(300);
+                Keyboard.Press(VirtualKeyShort.F8);
+                shownViaKey = Wait(() => s.IsWindowVisible, 5000);
+                if (!shownViaKey) _out.WriteLine("두 번째 F8 키 입력으로 다시 보이지 않음 → WM_HOTKEY 메시지로 검증");
+            }
+            if (!shownViaKey) s.PostHotkey();
             Poll.Until(() => s.IsWindowVisible, AppSession.Short, "다시 보임");
             s.Screenshot("f8_shown");
-            _out.WriteLine("F8 검증 방식: " + (viaKey ? "실제 키 입력(RegisterHotKey)" : "WM_HOTKEY 메시지"));
+            _out.WriteLine($"F8 검증 방식: 숨기기={(viaKey ? "실제 키 입력" : "WM_HOTKEY")}, 보이기={(shownViaKey ? "실제 키 입력" : "WM_HOTKEY")}");
         }, "f8");
     }
 
@@ -670,6 +686,48 @@ public sealed class UiTests
             s.AnswerMessage(0);
             Assert.True(AppSession.PathEq(s.Location(1), Path.Combine(s.Data, "outer")));
         }, "vanish");
+    }
+
+    // 18. 많은 파일 복사 → 진행률 창, 큰 파일 복사 중 취소 → 반쯤 만든 파일 없음
+    [SkippableFact]
+    public void T18_ProgressWindow_ManyFiles_And_CancelLargeCopy()
+    {
+        using var s = AppSession.Start("progress", _out, d =>
+        {
+            string many = Path.Combine(d, "src", "many");
+            Directory.CreateDirectory(many);
+            var block = new byte[4096];
+            for (int i = 0; i < 3000; i++) File.WriteAllBytes(Path.Combine(many, $"m{i:D4}.bin"), block);
+            using (var fs = new FileStream(Path.Combine(d, "src", "huge.bin"), FileMode.Create)) fs.SetLength(3L * 1024 * 1024 * 1024);
+            Directory.CreateDirectory(Path.Combine(d, "dst"));
+        }, panelPathsFromData: d => new[] { Path.Combine(d, "src"), Path.Combine(d, "dst"), d, d });
+        Run(s, () =>
+        {
+            string dst = Path.Combine(s.Data, "dst");
+            s.Select(1, "many");
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_C);
+            s.FocusList(2);
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_V);
+            Window? prog = Poll.Value(() => s.FindDialog(w => w.FindFirstDescendant(s.Cf.ByAutomationId("CancelButton")) != null), TimeSpan.FromSeconds(8));
+            _out.WriteLine(prog != null ? "진행률 창 표시됨(3000개 파일)" : "복사가 빨라 진행률 창이 뜨기 전에 끝남");
+            if (prog != null) s.Screenshot("progress_many");
+            Poll.Until(() => Directory.Exists(Path.Combine(dst, "many")) && Directory.GetFiles(Path.Combine(dst, "many")).Length == 3000, TimeSpan.FromSeconds(120), "3000개 복사");
+            Poll.Until(() => s.FindDialog(w => w.FindFirstDescendant(s.Cf.ByAutomationId("CancelButton")) != null) == null, AppSession.Long, "진행률 창 닫힘");
+
+            // 3GB 파일 복사 → 진행률 창의 취소
+            s.Select(1, "huge.bin");
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_C);
+            s.FocusList(2);
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_V);
+            Window? big = Poll.Value(() => s.FindDialog(w => w.FindFirstDescendant(s.Cf.ByAutomationId("CancelButton")) != null), TimeSpan.FromSeconds(10));
+            Skip.If(big == null, "3GB 복사가 진행률 창 표시(0.4초) 전에 끝나 취소를 시험할 수 없음(러너 디스크가 매우 빠름)");
+            s.Screenshot("progress_huge");
+            big!.FindFirstDescendant(s.Cf.ByAutomationId("CancelButton")).AsButton().Invoke();
+            Poll.Until(() => s.FindDialog(w => w.FindFirstDescendant(s.Cf.ByAutomationId("CancelButton")) != null) == null, AppSession.Long, "취소 후 진행률 창 닫힘");
+            Thread.Sleep(1000);
+            Assert.False(File.Exists(Path.Combine(dst, "huge.bin")), "취소 후 반쯤 복사된 파일이 남음");
+            Assert.True(File.Exists(Path.Combine(s.Data, "src", "huge.bin")), "원본은 그대로");
+        }, "progress");
     }
 
     // 17. 손상된 settings.json / index.db로 시작

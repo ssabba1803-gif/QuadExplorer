@@ -785,6 +785,7 @@ public partial class MainWindow : Window
 
     private void ToggleVisibility()
     {
+        AppDebug.Log($"toggle visibility: visible={IsVisible} active={IsActive} state={WindowState}");
         if (IsVisible && IsActive && WindowState != WindowState.Minimized) HideToBackground();
         else ShowAndActivate();
     }

@@ -389,6 +389,17 @@ public sealed class AppSession : IDisposable
         }
     }
 
+    /// <summary>앱이 삼킨 예외(error.log)가 없어야 한다. 처리되지 않은 UI 예외는 앱을 죽이지 않고 기록만 되므로 테스트가 직접 확인한다.</summary>
+    public void AssertNoAppErrors()
+    {
+        string err = Path.Combine(Profile, "error.log");
+        if (File.Exists(err))
+        {
+            string text = File.ReadAllText(err);
+            if (!string.IsNullOrWhiteSpace(text)) throw new Xunit.Sdk.XunitException("앱 error.log에 예외가 기록됨:\n" + text);
+        }
+    }
+
     // ---------------- 창 상태 ----------------
 
     public bool IsWindowVisible => NativeMethods.IsWindowVisible(Hwnd);
@@ -419,6 +430,14 @@ public sealed class AppSession : IDisposable
         if (_disposed) return;
         _disposed = true;
         CloseApp();
+        try
+        {
+            string dbg = Path.Combine(Profile, "debug.log");
+            if (File.Exists(dbg)) Log("app debug.log:\n" + File.ReadAllText(dbg));
+        }
+        catch (Exception)
+        {
+        }
         try
         {
             string err = Path.Combine(Profile, "error.log");

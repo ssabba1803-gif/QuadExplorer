@@ -1,7 +1,7 @@
 <Window x:Class="QuadExplorer.Dialogs.ProgressWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Style="{StaticResource DialogWindow}" Title="파일 작업" ShowInTaskbar="True">
+        Style="{StaticResource DialogWindow}" WindowStartupLocation="CenterOwner" Title="파일 작업" ShowInTaskbar="True">
     <Border Padding="16" Width="460" MouseLeftButtonDown="OnDrag" Background="Transparent">
         <StackPanel>
             <TextBlock x:Name="TitleText" Style="{StaticResource DialogTitle}" />

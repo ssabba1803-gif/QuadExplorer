@@ -310,7 +310,16 @@ public partial class ExplorerPanel : UserControl
     private void ShowItems(IList<FileItem> items)
     {
         _suppressSelectionEvent = true;
-        List.ItemsSource = items as System.Collections.IEnumerable;
+        if (ReferenceEquals(List.ItemsSource, items))
+        {
+            // 같은 목록을 제자리 정렬한 경우: ItemsSource를 다시 넣어도 WPF는 무시하므로 뷰를 새로 고친다
+            // (열 머리글 정렬이 화면에 반영되지 않던 버그).
+            List.Items.Refresh();
+        }
+        else
+        {
+            List.ItemsSource = items as System.Collections.IEnumerable;
+        }
         _suppressSelectionEvent = false;
     }
 
@@ -1288,13 +1297,15 @@ public partial class ExplorerPanel : UserControl
         _dragCandidate = false;
         _pendingSingleSelect = null;
         _isDraggingOut = true;
+        AppDebug.Log($"drag start panel{Index + 1}: {string.Join(" | ", paths)}");
         try
         {
             var data = new DataObject();
             var list = new System.Collections.Specialized.StringCollection();
             list.AddRange(paths.ToArray());
             data.SetFileDropList(list);
-            DragDrop.DoDragDrop(List, data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link);
+            DragDropEffects done = DragDrop.DoDragDrop(List, data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link);
+            AppDebug.Log($"drag end panel{Index + 1}: {done}");
         }
         catch (Exception)
         {
@@ -1363,6 +1374,7 @@ public partial class ExplorerPanel : UserControl
     {
         e.Handled = true;
         ClearDropHighlight();
+        AppDebug.Log($"drop on panel{Index + 1} keys={e.KeyStates} allowed={e.AllowedEffects}");
         if (e.Data.GetData(DataFormats.FileDrop) is not string[] sources || sources.Length == 0) return;
         var (target, _) = DropTarget(e);
         if (target == null) return;
