@@ -66,6 +66,7 @@
 
             <!-- 파일 목록(가상화) -->
             <ListView x:Name="List" Grid.Row="1" Style="{StaticResource FileListView}" ItemContainerStyle="{StaticResource FileListItem}"
+                      IsTextSearchEnabled="True" TextSearch.TextPath="Name"
                       GridViewColumnHeader.Click="OnHeaderClick"
                       MouseDoubleClick="OnListDoubleClick"
                       PreviewKeyDown="OnListKeyDown"
@@ -138,7 +139,7 @@
             <Border Grid.Row="2" Background="{StaticResource BarBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
                 <DockPanel Margin="6,0">
                     <TextBlock x:Name="LoadingText" DockPanel.Dock="Right" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" FontSize="11" />
-                    <TextBlock x:Name="StatusText" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" FontSize="11" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="StatusText" AutomationProperties.AutomationId="FooterText" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" FontSize="11" TextTrimming="CharacterEllipsis" />
                 </DockPanel>
             </Border>
         </Grid>

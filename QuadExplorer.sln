@@ -11,6 +11,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{793F7BA0
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "QuadExplorer.Tests", "tests\QuadExplorer.Tests\QuadExplorer.Tests.csproj", "{A06FDC0F-6A64-4956-BDE4-DF58C128A6DD}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "QuadExplorer.UITests", "tests\QuadExplorer.UITests\QuadExplorer.UITests.csproj", "{36887F93-B591-4AF3-AD90-2F267E5ED616}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -28,9 +30,14 @@ Global
 		{A06FDC0F-6A64-4956-BDE4-DF58C128A6DD}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{A06FDC0F-6A64-4956-BDE4-DF58C128A6DD}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{A06FDC0F-6A64-4956-BDE4-DF58C128A6DD}.Release|Any CPU.Build.0 = Release|Any CPU
+		{36887F93-B591-4AF3-AD90-2F267E5ED616}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{36887F93-B591-4AF3-AD90-2F267E5ED616}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{36887F93-B591-4AF3-AD90-2F267E5ED616}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{36887F93-B591-4AF3-AD90-2F267E5ED616}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{BE90A6B1-C818-4427-9E35-29A0D256CADF} = {9CE50610-469B-4399-8113-0991852111CA}
 		{A06FDC0F-6A64-4956-BDE4-DF58C128A6DD} = {793F7BA0-65F0-4390-8694-DBAE3D204937}
+		{36887F93-B591-4AF3-AD90-2F267E5ED616} = {793F7BA0-65F0-4390-8694-DBAE3D204937}
 	EndGlobalSection
 EndGlobal

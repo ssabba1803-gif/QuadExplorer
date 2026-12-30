@@ -15,6 +15,7 @@ public partial class InputDialog : Window
         InitializeComponent();
         _validate = validate;
         TitleText.Text = title;
+        Title = title;
         PromptText.Text = prompt;
         PromptText.Visibility = string.IsNullOrEmpty(prompt) ? Visibility.Collapsed : Visibility.Visible;
         InputBox.Text = initial;

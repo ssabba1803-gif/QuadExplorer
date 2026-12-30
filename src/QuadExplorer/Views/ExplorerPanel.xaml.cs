@@ -256,6 +256,7 @@ public partial class ExplorerPanel : UserControl
         if (wasSearch && !IsSearchMode) LeaveSearchUi();
 
         CurrentFolder = path;
+        UpdateAutomationLocation();
         _items = listing.Error == null ? listing.Items : new List<FileItem>();
         UpdateBreadcrumb(path);
         WatchFolder(path);
@@ -737,6 +738,7 @@ public partial class ExplorerPanel : UserControl
     {
         if (_compareList != null) _compareList = null;
         _searchQuery = q;
+        UpdateAutomationLocation();
         _searchSort = S.Settings.Current.SearchSortField;
         _searchSortDesc = S.Settings.Current.SearchSortDescending;
         HighlightQuery = q;
@@ -758,6 +760,14 @@ public partial class ExplorerPanel : UserControl
         StopWatching();
         UpdateHeaderArrows();
         UpdateNavButtons();
+    }
+
+    /// <summary>UI 자동화(스크린 리더·UI 테스트)에 현재 위치를 알린다: 폴더 경로 또는 "search:검색어".</summary>
+    private void UpdateAutomationLocation()
+    {
+        string loc = IsSearchMode && _searchQuery != null ? "search:" + _searchQuery : CurrentFolder ?? string.Empty;
+        System.Windows.Automation.AutomationProperties.SetHelpText(this, loc);
+        System.Windows.Automation.AutomationProperties.SetHelpText(List, loc);
     }
 
     private void LeaveSearchUi()
@@ -848,7 +858,7 @@ public partial class ExplorerPanel : UserControl
 
     private void SetSearchHeader(string state)
     {
-        SearchHeader.Text = $"검색: “{_searchQuery}” (D:\\) · {state}";
+        SearchHeader.Text = $"검색: “{_searchQuery}” ({S.SearchRootDisplay}) · {state}";
         SearchHeader.ToolTip = SearchHeader.Text;
     }
 

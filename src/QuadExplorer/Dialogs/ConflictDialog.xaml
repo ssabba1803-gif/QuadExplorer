@@ -22,10 +22,10 @@
             </Grid>
             <CheckBox x:Name="ApplyAllBox" Content="이후 충돌에도 같은 작업 적용" Margin="0,14,0,0" />
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-                <Button Content="덮어쓰기" Style="{StaticResource DialogButton}" Click="OnOverwrite" />
-                <Button Content="건너뛰기" Style="{StaticResource DialogButton}" IsDefault="True" Click="OnSkip" />
-                <Button Content="둘 다 유지" Style="{StaticResource DialogButton}" Click="OnKeepBoth" />
-                <Button Content="작업 취소" Style="{StaticResource DialogButton}" IsCancel="True" Click="OnCancel" />
+                <Button x:Name="OverwriteButton" Content="덮어쓰기" Style="{StaticResource DialogButton}" Click="OnOverwrite" />
+                <Button x:Name="SkipButton" Content="건너뛰기" Style="{StaticResource DialogButton}" IsDefault="True" Click="OnSkip" />
+                <Button x:Name="KeepBothButton" Content="둘 다 유지" Style="{StaticResource DialogButton}" Click="OnKeepBoth" />
+                <Button x:Name="CancelOpButton" Content="작업 취소" Style="{StaticResource DialogButton}" IsCancel="True" Click="OnCancel" />
             </StackPanel>
         </StackPanel>
     </Border>

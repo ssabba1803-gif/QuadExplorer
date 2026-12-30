@@ -1,0 +1,698 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using FlaUI.Core.AutomationElements;
+using FlaUI.Core.Definitions;
+using FlaUI.Core.Input;
+using FlaUI.Core.WindowsAPI;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace QuadExplorer.UITests;
+
+/// <summary>
+/// 실제 창을 조작하는 시나리오 테스트. 테스트마다 앱을 새 프로필로 띄워 서로 영향을 주지 않는다.
+/// </summary>
+[Collection("UI")]
+public sealed class UiTests
+{
+    private readonly ITestOutputHelper _out;
+
+    public UiTests(ITestOutputHelper output) => _out = output;
+
+    private static void Touch(string path, int bytes = 1)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, new byte[bytes]);
+    }
+
+    private static string[] Dirs(string data, params string[] names) => names.Select(n => Path.Combine(data, n)).ToArray();
+
+    private void Run(AppSession s, Action body, string label)
+    {
+        try
+        {
+            body();
+            s.Screenshot(label + "_ok");
+        }
+        catch (Exception)
+        {
+            s.Screenshot(label + "_FAILED");
+            throw;
+        }
+    }
+
+    // 1. 창과 4개 패널
+    [SkippableFact]
+    public void T01_Startup_WindowAndFourPanels()
+    {
+        using var s = AppSession.Start("startup", _out, d =>
+        {
+            foreach (string n in new[] { "p1", "p2", "p3", "p4" }) Touch(Path.Combine(d, n, n + ".txt"));
+        }, panelPathsFromData: d => Dirs(d, "p1", "p2", "p3", "p4"));
+        Run(s, () =>
+        {
+            Assert.True(s.IsWindowVisible);
+            for (int i = 1; i <= 4; i++)
+            {
+                Assert.True(AppSession.PathEq(s.Location(i), Path.Combine(s.Data, "p" + i)), $"panel {i}: {s.Location(i)}");
+                s.WaitRow(i, $"p{i}.txt");
+                Assert.Contains("1개 항목", s.Footer(i));
+            }
+            var rects = Enumerable.Range(1, 4).Select(i => s.Panel(i).BoundingRectangle).ToArray();
+            Assert.True(rects[0].Left < rects[1].Left && rects[0].Top < rects[2].Top, "2x2 배치");
+            Assert.True(rects.All(r => r.Width > 100 && r.Height > 80), "패널 크기");
+        }, "startup");
+    }
+
+    // 2. 패널별 독립 탐색 + 뒤로/앞으로/위로
+    [SkippableFact]
+    public void T02_Panels_NavigateIndependently_BackForwardUp()
+    {
+        using var s = AppSession.Start("nav", _out, d =>
+        {
+            foreach (string n in new[] { "a", "b", "c", "d" }) Touch(Path.Combine(d, n, "sub", "inner.txt"));
+        });
+        Run(s, () =>
+        {
+            string[] targets = Dirs(s.Data, "a", "b", "c", "d");
+            for (int i = 1; i <= 4; i++) s.Navigate(i, targets[i - 1]);
+            for (int i = 1; i <= 4; i++) Assert.True(AppSession.PathEq(s.Location(i), targets[i - 1]), $"panel {i} = {s.Location(i)}");
+
+            // 패널 2만 하위로
+            string sub = Path.Combine(targets[1], "sub");
+            s.Navigate(2, sub);
+            Assert.True(AppSession.PathEq(s.Location(1), targets[0]));
+            Assert.True(AppSession.PathEq(s.Location(3), targets[2]));
+            s.WaitRow(2, "inner.txt");
+
+            AutomationElement p2 = s.Panel(2);
+            p2.FindFirstDescendant(s.Cf.ByAutomationId("BackButton")).AsButton().Invoke();
+            Poll.Until(() => AppSession.PathEq(s.Location(2), targets[1]), AppSession.Long, "뒤로");
+            p2.FindFirstDescendant(s.Cf.ByAutomationId("ForwardButton")).AsButton().Invoke();
+            Poll.Until(() => AppSession.PathEq(s.Location(2), sub), AppSession.Long, "앞으로");
+            p2.FindFirstDescendant(s.Cf.ByAutomationId("UpButton")).AsButton().Invoke();
+            Poll.Until(() => AppSession.PathEq(s.Location(2), targets[1]), AppSession.Long, "위로");
+            // 키보드: Backspace = 위로, Alt+Left = 뒤로
+            s.FocusList(2);
+            s.Press(VirtualKeyShort.BACK);
+            Poll.Until(() => AppSession.PathEq(s.Location(2), s.Data), AppSession.Long, "Backspace 위로");
+            s.FocusList(2);
+            s.Press(VirtualKeyShort.ALT, VirtualKeyShort.LEFT);
+            Poll.Until(() => AppSession.PathEq(s.Location(2), targets[1]), AppSession.Long, "Alt+Left 뒤로");
+            for (int i = 1; i <= 4; i += 2) Assert.True(AppSession.PathEq(s.Location(i), targets[i - 1]), "다른 패널은 그대로");
+        }, "nav");
+    }
+
+    // 3. 열 머리글 클릭 정렬
+    [SkippableFact]
+    public void T03_Sort_HeaderClicks()
+    {
+        using var s = AppSession.Start("sort", _out, d =>
+        {
+            Touch(Path.Combine(d, "a.txt"), 10);
+            Touch(Path.Combine(d, "b.txt"), 50000);
+            Touch(Path.Combine(d, "c.txt"), 2000);
+        });
+        Run(s, () =>
+        {
+            Poll.Until(() => s.Names(1).SequenceEqual(new[] { "a.txt", "b.txt", "c.txt" }), AppSession.Long, "이름순");
+            AutomationElement header = Poll.Value(() => s.Panel(1).FindAllDescendants(s.Cf.ByControlType(ControlType.HeaderItem)).FirstOrDefault(h => h.Name.StartsWith("크기")), AppSession.Short)
+                ?? throw new InvalidOperationException("크기 머리글 없음");
+            s.Foreground();
+            s.Click(header);
+            Poll.Until(() => s.Names(1).SequenceEqual(new[] { "b.txt", "c.txt", "a.txt" }), AppSession.Short, "크기 내림차순: " + string.Join(",", s.Names(1)));
+            s.Click(header);
+            Poll.Until(() => s.Names(1).SequenceEqual(new[] { "a.txt", "c.txt", "b.txt" }), AppSession.Short, "크기 오름차순: " + string.Join(",", s.Names(1)));
+            AutomationElement nameHeader = s.Panel(1).FindAllDescendants(s.Cf.ByControlType(ControlType.HeaderItem)).First(h => h.Name.StartsWith("이름"));
+            s.Click(nameHeader);
+            Poll.Until(() => s.Names(1).First() == "a.txt", AppSession.Short, "이름순 복귀");
+            s.Click(nameHeader);
+            Poll.Until(() => s.Names(1).First() == "c.txt", AppSession.Short, "이름 내림차순");
+            // 다른 패널의 정렬은 그대로
+            Assert.Equal(new[] { "a.txt", "b.txt", "c.txt" }, s.Names(2));
+        }, "sort");
+    }
+
+    // 4. 새 폴더(Ctrl+Shift+N), 이름 바꾸기(F2)
+    [SkippableFact]
+    public void T04_NewFolder_And_RenameF2()
+    {
+        using var s = AppSession.Start("newfolder", _out, d => Touch(Path.Combine(d, "file.txt")));
+        Run(s, () =>
+        {
+            s.FocusList(1);
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.SHIFT, VirtualKeyShort.KEY_N);
+            s.AnswerInput("alpha");
+            Poll.Until(() => Directory.Exists(Path.Combine(s.Data, "alpha")), AppSession.Short, "alpha 폴더 생성");
+            s.WaitRow(1, "alpha");
+            s.WaitRow(2, "alpha"); // 같은 폴더를 보는 다른 패널도 감시로 갱신
+
+            s.Select(1, "alpha");
+            s.Press(VirtualKeyShort.F2);
+            s.AnswerInput("베타 폴더 🚀");
+            Poll.Until(() => Directory.Exists(Path.Combine(s.Data, "베타 폴더 🚀")) && !Directory.Exists(Path.Combine(s.Data, "alpha")), AppSession.Short, "이름 바뀜");
+            s.WaitRow(1, "베타 폴더 🚀");
+
+            // 잘못된 이름은 확인 버튼이 꺼져 있어야 함
+            s.Select(1, "file.txt");
+            s.Press(VirtualKeyShort.F2);
+            Window dlg = s.WaitDialogWith("InputBox");
+            dlg.FindFirstDescendant(s.Cf.ByAutomationId("InputBox")).AsTextBox().Text = "bad|name?.txt";
+            Thread.Sleep(300);
+            Assert.False(dlg.FindFirstDescendant(s.Cf.ByAutomationId("OkButton")).IsEnabled, "잘못된 이름인데 확인 가능");
+            s.Screenshot("invalid_name");
+            dlg.Close();
+            Poll.Until(() => s.FindDialog() == null, AppSession.Short, "대화상자 닫힘");
+            Assert.True(File.Exists(Path.Combine(s.Data, "file.txt")));
+        }, "newfolder");
+    }
+
+    // 5. 복사/붙여넣기, 잘라내기/붙여넣기 (패널 간), 같은 폴더 붙여넣기 → "- 복사본"
+    [SkippableFact]
+    public void T05_CopyPaste_CutPaste_SameFolderCopyName()
+    {
+        using var s = AppSession.Start("clipboard", _out, d =>
+        {
+            Touch(Path.Combine(d, "src", "copyme.txt"), 100);
+            Touch(Path.Combine(d, "src", "moveme.txt"), 100);
+            Directory.CreateDirectory(Path.Combine(d, "dst"));
+        }, panelPathsFromData: d => Dirs(d, "src", "dst", "src", "dst"));
+        Run(s, () =>
+        {
+            string src = Path.Combine(s.Data, "src"), dst = Path.Combine(s.Data, "dst");
+            s.Select(1, "copyme.txt");
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_C);
+            s.FocusList(2);
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_V);
+            Poll.Until(() => File.Exists(Path.Combine(dst, "copyme.txt")), AppSession.Long, "복사됨");
+            Assert.True(File.Exists(Path.Combine(src, "copyme.txt")), "원본 유지");
+            s.WaitRow(2, "copyme.txt");
+
+            s.Select(1, "moveme.txt");
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_X);
+            s.FocusList(2);
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_V);
+            Poll.Until(() => File.Exists(Path.Combine(dst, "moveme.txt")) && !File.Exists(Path.Combine(src, "moveme.txt")), AppSession.Long, "이동됨");
+            s.WaitRow(1, "moveme.txt", present: false);
+
+            // 같은 폴더에 붙여넣기
+            s.Select(1, "copyme.txt");
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_C);
+            s.FocusList(1);
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_V);
+            Poll.Until(() => File.Exists(Path.Combine(src, "copyme - 복사본.txt")), AppSession.Long, "- 복사본");
+            s.WaitRow(1, "copyme - 복사본.txt");
+
+            // 충돌: dst에 이미 copyme.txt → 덮어쓰기 질문 → 건너뛰기
+            s.Select(1, "copyme.txt");
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_C);
+            s.FocusList(2);
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_V);
+            Window conflict = s.WaitDialogWith("SkipButton");
+            s.Screenshot("conflict");
+            conflict.FindFirstDescendant(s.Cf.ByAutomationId("KeepBothButton")).AsButton().Invoke();
+            Poll.Until(() => File.Exists(Path.Combine(dst, "copyme (2).txt")), AppSession.Long, "둘 다 유지");
+        }, "clipboard");
+    }
+
+    // 6. Delete(휴지통, 확인) / Shift+Delete(영구 삭제)
+    [SkippableFact]
+    public void T06_Delete_RecycleBin_And_ShiftDelete()
+    {
+        using var s = AppSession.Start("delete", _out, d =>
+        {
+            Touch(Path.Combine(d, "recycle-me.txt"));
+            Touch(Path.Combine(d, "nuke-me.txt"));
+            Touch(Path.Combine(d, "keep-me.txt"));
+        });
+        Run(s, () =>
+        {
+            s.Select(1, "keep-me.txt");
+            s.Press(VirtualKeyShort.DELETE);
+            s.AnswerMessage(1); // 취소
+            Thread.Sleep(500);
+            Assert.True(File.Exists(Path.Combine(s.Data, "keep-me.txt")), "취소했는데 삭제됨");
+
+            s.Select(1, "recycle-me.txt");
+            s.Press(VirtualKeyShort.DELETE);
+            string title = s.AnswerMessage(0);
+            _out.WriteLine("delete dialog: " + title);
+            Poll.Until(() => !File.Exists(Path.Combine(s.Data, "recycle-me.txt")), AppSession.Long, "휴지통으로");
+            s.WaitRow(1, "recycle-me.txt", present: false);
+
+            s.Select(1, "nuke-me.txt");
+            using (Keyboard.Pressing(VirtualKeyShort.SHIFT)) Keyboard.Press(VirtualKeyShort.DELETE);
+            Window dlg = s.WaitDialogWith("DialogButton0");
+            Assert.Contains("영구", dlg.Title);
+            dlg.FindFirstDescendant(s.Cf.ByAutomationId("DialogButton0")).AsButton().Invoke();
+            Poll.Until(() => !File.Exists(Path.Combine(s.Data, "nuke-me.txt")), AppSession.Long, "영구 삭제");
+            s.WaitRow(1, "nuke-me.txt", present: false);
+        }, "delete");
+    }
+
+    // 7. 패널 간 드래그 앤 드롭, 폴더를 자기 하위로 드롭 거부
+    [SkippableFact]
+    public void T07_DragDrop_BetweenPanels_And_RefuseOwnChild()
+    {
+        using var s = AppSession.Start("dragdrop", _out, d =>
+        {
+            Touch(Path.Combine(d, "left", "drag-me.txt"), 10);
+            Touch(Path.Combine(d, "left", "folderA", "child", "x.txt"));
+            Directory.CreateDirectory(Path.Combine(d, "right"));
+        }, panelPathsFromData: d => new[] { Path.Combine(d, "left"), Path.Combine(d, "right"), Path.Combine(d, "left", "folderA", "child"), Path.Combine(d, "right") });
+        Run(s, () =>
+        {
+            string left = Path.Combine(s.Data, "left"), right = Path.Combine(s.Data, "right");
+            bool moved = false;
+            for (int attempt = 0; attempt < 3 && !moved; attempt++)
+            {
+                s.Foreground();
+                AutomationElement row = s.Row(1, "drag-me.txt");
+                row.AsListBoxItem().Select();
+                var target = s.List(2).BoundingRectangle;
+                Drag(row, new System.Drawing.Point(target.Left + target.Width / 2, target.Top + target.Height * 2 / 3));
+                moved = Wait(() => File.Exists(Path.Combine(right, "drag-me.txt")), 8000);
+                if (!moved) _out.WriteLine($"drag attempt {attempt + 1} did not move the file");
+            }
+            Assert.True(moved, "드래그 앤 드롭으로 파일이 옮겨지지 않았습니다");
+            Assert.False(File.Exists(Path.Combine(left, "drag-me.txt")), "같은 볼륨이면 이동");
+            s.WaitRow(2, "drag-me.txt");
+
+            // folderA 를 자기 하위(패널 3 = folderA\child)로 드롭 → 거부, 아무 일도 없어야 함
+            s.Foreground();
+            AutomationElement folderRow = s.Row(1, "folderA");
+            folderRow.AsListBoxItem().Select();
+            var t3 = s.List(3).BoundingRectangle;
+            Drag(folderRow, new System.Drawing.Point(t3.Left + t3.Width / 2, t3.Top + t3.Height * 2 / 3));
+            Thread.Sleep(1500);
+            Assert.True(Directory.Exists(Path.Combine(left, "folderA", "child")), "원본 폴더가 그대로 있어야 함");
+            Assert.False(Directory.Exists(Path.Combine(left, "folderA", "child", "folderA")), "자기 하위로 복사/이동되면 안 됨");
+            Assert.Null(s.FindDialog());
+        }, "dragdrop");
+    }
+
+    private static void Drag(AutomationElement from, System.Drawing.Point to)
+    {
+        var r = from.BoundingRectangle;
+        var start = new System.Drawing.Point(r.Left + Math.Min(40, r.Width / 3), r.Top + r.Height / 2);
+        Mouse.MovePixelsPerMillisecond = 2;
+        Mouse.MoveTo(start);
+        Thread.Sleep(200);
+        Mouse.Down(MouseButton.Left);
+        Thread.Sleep(150);
+        // 드래그 시작 임계값을 넘도록 조금씩 움직인 뒤 대상으로
+        for (int i = 1; i <= 6; i++)
+        {
+            Mouse.MoveTo(new System.Drawing.Point(start.X + i * 4, start.Y + i * 2));
+            Thread.Sleep(40);
+        }
+        const int steps = 25;
+        var p0 = Mouse.Position;
+        for (int i = 1; i <= steps; i++)
+        {
+            Mouse.MoveTo(new System.Drawing.Point(p0.X + (to.X - p0.X) * i / steps, p0.Y + (to.Y - p0.Y) * i / steps));
+            Thread.Sleep(30);
+        }
+        Thread.Sleep(300);
+        Mouse.MoveTo(new System.Drawing.Point(to.X + 2, to.Y + 2));
+        Thread.Sleep(300);
+        Mouse.Up(MouseButton.Left);
+        Thread.Sleep(500);
+    }
+
+    private static bool Wait(Func<bool> cond, int ms)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < ms)
+        {
+            try { if (cond()) return true; } catch (Exception) { }
+            Thread.Sleep(200);
+        }
+        return false;
+    }
+
+    // 8. Ctrl+F 검색 → 패널 1에 결과, Esc로 복귀 (테스트용 검색 루트 색인)
+    [SkippableFact]
+    public void T08_Search_ResultsInPanel1_EscReturns()
+    {
+        using var s = AppSession.Start("search", _out, d =>
+        {
+            Touch(Path.Combine(d, "docs", "needle_report.txt"));
+            Touch(Path.Combine(d, "docs", "deep", "er", "Needle-2.log"));
+            Touch(Path.Combine(d, "docs", "haystack.txt"));
+            Touch(Path.Combine(d, "한글폴더", "검색대상 파일.txt"));
+        }, useSearchRoot: true, panelPathsFromData: d => Dirs(d, "docs", "docs", "docs", "docs"));
+        Run(s, () =>
+        {
+            Poll.Until(() => s.IndexStatus().Contains("색인 완료"), TimeSpan.FromSeconds(60), "색인 완료: " + s.IndexStatus());
+            string before = s.Location(1);
+            s.Foreground();
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_F);
+            AutomationElement box = s.Main.FindFirstDescendant(s.Cf.ByAutomationId("SearchBox"));
+            box.AsTextBox().Text = "needle";
+            Poll.Until(() => s.Location(1) == "search:needle", AppSession.Long, "검색 모드: " + s.Location(1));
+            Poll.Until(() => s.Names(1).Contains("needle_report.txt") && s.Names(1).Contains("Needle-2.log"), AppSession.Long, "결과: " + string.Join(",", s.Names(1)));
+            Assert.DoesNotContain("haystack.txt", s.Names(1));
+            Assert.True(AppSession.PathEq(s.Location(2), before), "패널 2는 검색 영향 없음");
+            s.Screenshot("search_results");
+
+            box.AsTextBox().Text = "검색대상";
+            Poll.Until(() => s.Names(1).Contains("검색대상 파일.txt"), AppSession.Long, "한글 검색: " + string.Join(",", s.Names(1)));
+
+            box.Focus();
+            for (int i = 0; i < 3 && s.Location(1).StartsWith("search:"); i++)
+            {
+                s.Press(VirtualKeyShort.ESCAPE);
+                Thread.Sleep(500);
+            }
+            Poll.Until(() => AppSession.PathEq(s.Location(1), before), AppSession.Long, "Esc로 이전 폴더: " + s.Location(1));
+            Assert.Equal(string.Empty, box.AsTextBox().Text);
+        }, "search");
+    }
+
+    // 9. 검색어 특수 문자·빠른 입력 (FTS/LIKE 주입, 충돌 없음)
+    [SkippableFact]
+    public void T09_Search_SpecialCharacters_And_RapidTyping()
+    {
+        using var s = AppSession.Start("searchspecial", _out, d =>
+        {
+            Touch(Path.Combine(d, "100%_done.txt"));
+            Touch(Path.Combine(d, "it's (final) [v2].txt"));
+            Touch(Path.Combine(d, "a-b^c.txt"));
+            Touch(Path.Combine(d, "NEAR OR AND.txt"));
+        }, useSearchRoot: true);
+        Run(s, () =>
+        {
+            Poll.Until(() => s.IndexStatus().Contains("색인 완료"), TimeSpan.FromSeconds(60), "색인 완료");
+            s.Foreground();
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_F);
+            AutomationElement box = s.Main.FindFirstDescendant(s.Cf.ByAutomationId("SearchBox"));
+            string[] queries = { "'", "\"", "*", "%", "_", "NEAR", "OR", "AND", "-", "(", ")", "^", ":", "a\"b", "x' OR '1'='1", "\"unterminated", "foo*bar", "col:val", "NEAR(a b)", "%_%", "--", ";DROP TABLE entries;--" };
+            foreach (string q in queries)
+            {
+                box.AsTextBox().Text = q;
+                Poll.Until(() => s.Location(1) == "search:" + q.Trim(), AppSession.Long, "검색 모드 " + q);
+                Poll.Until(() => !s.Footer(1).Contains("검색 중"), AppSession.Long, "검색 끝 " + q);
+            }
+            box.AsTextBox().Text = "100%";
+            Poll.Until(() => s.Names(1).Contains("100%_done.txt"), AppSession.Long, "% 리터럴");
+            box.AsTextBox().Text = "(final)";
+            Poll.Until(() => s.Names(1).Contains("it's (final) [v2].txt"), AppSession.Long, "괄호 리터럴");
+            box.AsTextBox().Text = "near or";
+            Poll.Until(() => s.Names(1).Contains("NEAR OR AND.txt"), AppSession.Long, "연산자 리터럴");
+            s.Screenshot("special_results");
+
+            // 빠른 입력: 키보드로 글자 하나씩
+            box.AsTextBox().Text = string.Empty;
+            box.Focus();
+            Keyboard.Type("a-b^c");
+            Poll.Until(() => s.Names(1).Contains("a-b^c.txt"), AppSession.Long, "빠른 입력 결과: " + string.Join(",", s.Names(1)));
+            Assert.True(s.IsWindowVisible);
+            Assert.Null(s.FindDialog()); // 오류 대화상자 없음
+        }, "searchspecial");
+    }
+
+    // 10. Ctrl+D 비교: 행 맞춤과 표시
+    [SkippableFact]
+    public void T10_Compare_CtrlD_AlignsRows()
+    {
+        using var s = AppSession.Start("compare", _out, d =>
+        {
+            Touch(Path.Combine(d, "L", "same.txt"), 10);
+            Touch(Path.Combine(d, "R", "same.txt"), 10);
+            File.SetLastWriteTimeUtc(Path.Combine(d, "R", "same.txt"), File.GetLastWriteTimeUtc(Path.Combine(d, "L", "same.txt")));
+            Touch(Path.Combine(d, "L", "left-only.txt"), 5);
+            Touch(Path.Combine(d, "R", "right-only.txt"), 5);
+            Touch(Path.Combine(d, "L", "diff.txt"), 5);
+            Touch(Path.Combine(d, "R", "diff.txt"), 50);
+        }, panelPathsFromData: d => new[] { Path.Combine(d, "L"), Path.Combine(d, "R"), d, d });
+        Run(s, () =>
+        {
+            s.FocusList(1);
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_D);
+            Poll.Until(() => s.Main.FindFirstDescendant(s.Cf.ByAutomationId("CompareStatusText")) != null, AppSession.Long, "비교 막대");
+            Poll.Until(() => s.Rows(1).Length == 4 && s.Rows(2).Length == 4, AppSession.Long, $"행 맞춤 {s.Rows(1).Length}/{s.Rows(2).Length}");
+            var n1 = s.Names(1);
+            var n2 = s.Names(2);
+            _out.WriteLine("L: " + string.Join("|", n1) + "  R: " + string.Join("|", n2));
+            for (int i = 0; i < 4; i++)
+            {
+                if (n1[i].Length > 0 && n2[i].Length > 0) Assert.Equal(n1[i], n2[i]);
+            }
+            Assert.Contains("left-only.txt", n1);
+            Assert.DoesNotContain("left-only.txt", n2);
+            Assert.Contains("right-only.txt", n2);
+            s.Screenshot("compare_on");
+            s.FocusList(1);
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_D);
+            Poll.Until(() => s.Main.FindFirstDescendant(s.Cf.ByAutomationId("CompareStatusText")) == null || s.Main.FindFirstDescendant(s.Cf.ByAutomationId("CompareStatusText")).IsOffscreen, AppSession.Long, "비교 끔");
+            Poll.Until(() => s.Rows(1).Length == 3 && s.Rows(2).Length == 3, AppSession.Long, "원래 목록");
+        }, "compare");
+    }
+
+    // 11. 분할선 드래그, 최대화/복원
+    [SkippableFact]
+    public void T11_SplitterDrag_And_MaximizeRestore()
+    {
+        using var s = AppSession.Start("layout", _out, d => Touch(Path.Combine(d, "x.txt")));
+        Run(s, () =>
+        {
+            s.Foreground();
+            int w1 = s.Panel(1).BoundingRectangle.Width;
+            AutomationElement splitter = s.Main.FindFirstDescendant(s.Cf.ByAutomationId("VerticalSplitter"));
+            Assert.NotNull(splitter);
+            var r = splitter.BoundingRectangle;
+            // 교차점(가운데)을 피해 위쪽 1/4 지점을 잡는다
+            var start = new System.Drawing.Point(r.Left + r.Width / 2, r.Top + r.Height / 4);
+            Mouse.MoveTo(start);
+            Thread.Sleep(200);
+            Mouse.Down(MouseButton.Left);
+            for (int i = 1; i <= 10; i++)
+            {
+                Mouse.MoveTo(new System.Drawing.Point(start.X + i * 12, start.Y));
+                Thread.Sleep(30);
+            }
+            Mouse.Up(MouseButton.Left);
+            Poll.Until(() => s.Panel(1).BoundingRectangle.Width > w1 + 60, AppSession.Short, $"패널 1 너비 {w1} → {s.Panel(1).BoundingRectangle.Width}");
+            Assert.InRange(Math.Abs(s.Panel(1).BoundingRectangle.Width - s.Panel(3).BoundingRectangle.Width), 0, 3);
+            s.Screenshot("splitter_dragged");
+
+            int h1 = s.Panel(1).BoundingRectangle.Height;
+            AutomationElement hs = s.Main.FindFirstDescendant(s.Cf.ByAutomationId("HorizontalSplitter"));
+            var hr = hs.BoundingRectangle;
+            var hstart = new System.Drawing.Point(hr.Left + hr.Width / 4, hr.Top + hr.Height / 2);
+            Mouse.MoveTo(hstart);
+            Thread.Sleep(200);
+            Mouse.Down(MouseButton.Left);
+            for (int i = 1; i <= 10; i++)
+            {
+                Mouse.MoveTo(new System.Drawing.Point(hstart.X, hstart.Y - i * 8));
+                Thread.Sleep(30);
+            }
+            Mouse.Up(MouseButton.Left);
+            Poll.Until(() => s.Panel(1).BoundingRectangle.Height < h1 - 40, AppSession.Short, $"패널 1 높이 {h1} → {s.Panel(1).BoundingRectangle.Height}");
+
+            s.Invoke("MaxButton");
+            Poll.Until(() => s.IsMaximized, AppSession.Short, "최대화");
+            s.Screenshot("maximized");
+            s.Invoke("MaxButton");
+            Poll.Until(() => !s.IsMaximized, AppSession.Short, "복원");
+            Assert.True(s.IsWindowVisible);
+        }, "layout");
+    }
+
+    // 12. F8 숨기기/보이기
+    [SkippableFact]
+    public void T12_F8_HideShow()
+    {
+        using var s = AppSession.Start("f8", _out, d => Touch(Path.Combine(d, "x.txt")), noHotkey: false);
+        Run(s, () =>
+        {
+            s.Foreground();
+            s.FocusList(1);
+            Keyboard.Press(VirtualKeyShort.F8);
+            bool viaKey = Wait(() => !s.IsWindowVisible, 5000);
+            if (!viaKey)
+            {
+                _out.WriteLine("F8 키 입력으로 숨겨지지 않음(러너에서 전역 단축키 등록/입력 불가 가능성) → WM_HOTKEY 메시지로 검증");
+                s.PostHotkey();
+                Poll.Until(() => !s.IsWindowVisible, AppSession.Short, "WM_HOTKEY로 숨김");
+            }
+            Assert.False(s.IsWindowVisible);
+            Assert.False(s.App.HasExited, "숨김이지 종료가 아님");
+            if (viaKey) Keyboard.Press(VirtualKeyShort.F8); else s.PostHotkey();
+            Poll.Until(() => s.IsWindowVisible, AppSession.Short, "다시 보임");
+            s.Screenshot("f8_shown");
+            _out.WriteLine("F8 검증 방식: " + (viaKey ? "실제 키 입력(RegisterHotKey)" : "WM_HOTKEY 메시지"));
+        }, "f8");
+    }
+
+    // 13. 닫기(X) = 백그라운드로 숨김, 두 번째 실행 → 기존 창 표시
+    [SkippableFact]
+    public void T13_CloseToBackground_SecondInstanceShows()
+    {
+        using var s = AppSession.Start("tray", _out, d => Touch(Path.Combine(d, "x.txt")));
+        Run(s, () =>
+        {
+            s.Invoke("CloseButton");
+            Poll.Until(() => !s.IsWindowVisible, AppSession.Short, "닫기 → 숨김");
+            Thread.Sleep(500);
+            Assert.False(s.App.HasExited, "프로세스는 살아 있어야 함");
+
+            var psi = new ProcessStartInfo(AppSession.ExePath, string.Join(" ", s.Args.Select(AppSession.Quote))) { UseShellExecute = false };
+            using Process second = Process.Start(psi)!;
+            Assert.True(second.WaitForExit(30000), "두 번째 실행은 곧 종료되어야 함");
+            Poll.Until(() => s.IsWindowVisible, AppSession.Long, "기존 창 표시");
+            Assert.False(s.App.HasExited);
+            s.Screenshot("second_instance_shown");
+        }, "tray");
+    }
+
+    // 14. 50,000개 파일 폴더: UI 응답성, 가상화
+    [SkippableFact]
+    public void T14_LargeFolder_50k_StaysResponsive()
+    {
+        const int count = 50000;
+        using var s = AppSession.Start("bigfolder", _out, d =>
+        {
+            string big = Path.Combine(d, "big");
+            Directory.CreateDirectory(big);
+            for (int i = 0; i < count; i++) File.Create(Path.Combine(big, $"file_{i:D6}.dat")).Dispose();
+            Directory.CreateDirectory(Path.Combine(d, "small"));
+            Touch(Path.Combine(d, "small", "s.txt"));
+        });
+        Run(s, () =>
+        {
+            string big = Path.Combine(s.Data, "big");
+            var sw = Stopwatch.StartNew();
+            s.Navigate(1, big);
+            Poll.Until(() => s.Footer(1).Contains("50,000개 항목"), TimeSpan.FromSeconds(60), "50,000개: " + s.Footer(1));
+            _out.WriteLine($"50k 폴더 표시까지 {sw.ElapsedMilliseconds} ms");
+            int realized = s.Rows(1).Length;
+            _out.WriteLine($"실현된 행 {realized}개");
+            Assert.True(realized < 2000, $"가상화되지 않음: {realized}");
+
+            // 다른 패널이 즉시 반응해야 함
+            var sw2 = Stopwatch.StartNew();
+            s.Navigate(2, Path.Combine(s.Data, "small"));
+            Assert.True(sw2.ElapsedMilliseconds < 15000, $"다른 패널 응답 {sw2.ElapsedMilliseconds} ms");
+
+            // 정렬 전환도 멈추지 않아야 함
+            s.Foreground();
+            AutomationElement header = s.Panel(1).FindAllDescendants(s.Cf.ByControlType(ControlType.HeaderItem)).First(h => h.Name.StartsWith("이름"));
+            var sw3 = Stopwatch.StartNew();
+            s.Click(header);
+            Poll.Until(() => s.Names(1).FirstOrDefault() == "file_049999.dat", TimeSpan.FromSeconds(30), "내림차순 첫 행: " + s.Names(1).FirstOrDefault());
+            _out.WriteLine($"50k 정렬 {sw3.ElapsedMilliseconds} ms");
+            // End 키로 끝까지 스크롤
+            s.Select(1, "file_049999.dat");
+            s.Press(VirtualKeyShort.END);
+            Poll.Until(() => s.Names(1).Contains("file_000000.dat"), TimeSpan.FromSeconds(20), "끝으로 스크롤");
+            s.App.WaitWhileBusy(TimeSpan.FromSeconds(5));
+            using var proc = Process.GetProcessById(s.App.ProcessId);
+            proc.Refresh();
+            _out.WriteLine($"작업 집합 {proc.WorkingSet64 / 1024 / 1024} MB, 개인 바이트 {proc.PrivateMemorySize64 / 1024 / 1024} MB (50k 폴더 열림)");
+            s.Screenshot("bigfolder");
+        }, "bigfolder");
+    }
+
+    // 15. 긴 경로(>260), 유니코드/이모지/한글/앞뒤 공백·점 이름
+    [SkippableFact]
+    public void T15_LongPath_And_UnicodeNames()
+    {
+        string? longDir = null;
+        using var s = AppSession.Start("longpath", _out, d =>
+        {
+            string p = d;
+            while (p.Length < 300) p = Path.Combine(p, "긴폴더이름_long_segment_0123456789");
+            Directory.CreateDirectory(p);
+            File.WriteAllText(Path.Combine(p, "깊은 파일 😀.txt"), "x");
+            longDir = p;
+            Touch(Path.Combine(d, "names", "한글 이름.txt"));
+            Touch(Path.Combine(d, "names", "emoji 🎉🔥.txt"));
+            Touch(Path.Combine(d, "names", "Ünïcödé ñ.txt"));
+            Touch(Path.Combine(d, "names", "dots.in.name...txt"));
+            Directory.CreateDirectory(@"\\?\" + Path.Combine(d, "names", " leading space"));
+            File.WriteAllText(@"\\?\" + Path.Combine(d, "names", "trailing dot."), "x");
+        }, panelPathsFromData: d => Dirs(d, "names", "names", "names", "names"));
+        Run(s, () =>
+        {
+            foreach (string n in new[] { "한글 이름.txt", "emoji 🎉🔥.txt", "Ünïcödé ñ.txt", "dots.in.name...txt", " leading space", "trailing dot." })
+                Poll.Until(() => s.Names(1).Any(x => x.Trim() == n.Trim()), AppSession.Long, "이름 표시: " + n + " / " + string.Join(",", s.Names(1)));
+            Assert.Contains("6개 항목", s.Footer(1));
+
+            Assert.NotNull(longDir);
+            _out.WriteLine($"긴 경로 길이 {longDir!.Length}");
+            s.Navigate(2, longDir);
+            s.WaitRow(2, "깊은 파일 😀.txt");
+            // 긴 경로 안에서 새 폴더 만들기
+            s.FocusList(2);
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.SHIFT, VirtualKeyShort.KEY_N);
+            s.AnswerInput("새로만든");
+            Poll.Until(() => Directory.Exists(Path.Combine(longDir, "새로만든")), AppSession.Short, "긴 경로에 폴더 생성");
+            // 긴 경로 파일 복사 → 짧은 폴더로
+            s.Select(2, "깊은 파일 😀.txt");
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_C);
+            s.FocusList(1);
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_V);
+            Poll.Until(() => File.Exists(Path.Combine(s.Data, "names", "깊은 파일 😀.txt")), AppSession.Long, "긴 경로에서 복사");
+            // 끝에 점이 있는 파일 삭제(\\?\ 필요)
+            s.Select(1, "trailing dot.");
+            using (Keyboard.Pressing(VirtualKeyShort.SHIFT)) Keyboard.Press(VirtualKeyShort.DELETE);
+            s.AnswerMessage(0);
+            Poll.Until(() => !File.Exists(@"\\?\" + Path.Combine(s.Data, "names", "trailing dot.")), AppSession.Long, "끝 점 파일 삭제");
+            s.Screenshot("unicode_names");
+        }, "longpath");
+    }
+
+    // 16. 보고 있던 폴더가 밖에서 삭제됨 → 가까운 상위 폴더로
+    [SkippableFact]
+    public void T16_FolderDeletedWhileViewing_FallsBackToParent()
+    {
+        using var s = AppSession.Start("vanish", _out, d => Touch(Path.Combine(d, "outer", "inner", "f.txt")),
+            panelPathsFromData: d => new[] { Path.Combine(d, "outer", "inner"), d, d, d });
+        Run(s, () =>
+        {
+            s.WaitRow(1, "f.txt");
+            Directory.Delete(Path.Combine(s.Data, "outer", "inner"), true);
+            Poll.Until(() => AppSession.PathEq(s.Location(1), Path.Combine(s.Data, "outer")), AppSession.Long, "상위로: " + s.Location(1));
+            Assert.Null(s.FindDialog());
+            // 존재하지 않는 경로 입력 → 안내 후 그대로
+            s.FocusList(1);
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_L);
+            AutomationElement box = Poll.Value(() => s.Panel(1).FindFirstDescendant(s.Cf.ByAutomationId("PathBox")), AppSession.Short)!;
+            box.AsTextBox().Text = Path.Combine(s.Data, "does-not-exist");
+            box.Focus();
+            s.Press(VirtualKeyShort.RETURN);
+            s.AnswerMessage(0);
+            Assert.True(AppSession.PathEq(s.Location(1), Path.Combine(s.Data, "outer")));
+        }, "vanish");
+    }
+
+    // 17. 손상된 settings.json / index.db로 시작
+    [SkippableFact]
+    public void T17_CorruptSettingsAndDatabase_Recover()
+    {
+        using var s = AppSession.Start("corrupt", _out, d => Touch(Path.Combine(d, "findme_corrupt.txt")), useSearchRoot: true);
+        Run(s, () =>
+        {
+            Poll.Until(() => s.IndexStatus().Contains("색인 완료"), TimeSpan.FromSeconds(60), "첫 색인");
+            s.CloseApp();
+            File.WriteAllText(Path.Combine(s.Profile, "settings.json"), "{ this is : not json ,,, ");
+            foreach (string f in new[] { "index.db-wal", "index.db-shm" }) { try { File.Delete(Path.Combine(s.Profile, f)); } catch (Exception) { } }
+            File.WriteAllText(Path.Combine(s.Profile, "index.db"), new string('x', 8192));
+            _out.WriteLine("restarting with corrupted settings.json and index.db");
+            s.Relaunch(waitPanels: false);
+            Assert.True(File.Exists(Path.Combine(s.Profile, "settings.json.bad")), "settings.json.bad 보관");
+            Poll.Until(() => Directory.GetFiles(s.Profile, "index.db.corrupt-*").Length > 0, AppSession.Long, "손상 DB 격리");
+            Poll.Until(() => s.IndexStatus().Contains("색인 완료"), TimeSpan.FromSeconds(60), "다시 색인: " + s.IndexStatus());
+            s.Foreground();
+            AutomationElement box = s.Main.FindFirstDescendant(s.Cf.ByAutomationId("SearchBox"));
+            box.AsTextBox().Text = "findme_corrupt";
+            Poll.Until(() => s.Names(1).Contains("findme_corrupt.txt"), AppSession.Long, "복구 후 검색: " + string.Join(",", s.Names(1)));
+        }, "corrupt");
+    }
+}

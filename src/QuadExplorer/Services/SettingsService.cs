@@ -24,8 +24,11 @@ public sealed class SettingsService
         FilePath = filePath ?? Path.Combine(AppDataDirectory, "settings.json");
     }
 
+    /// <summary>테스트 프로필(--test-profile)이 지정되면 설정·DB·로그를 이 폴더에 둔다.</summary>
+    public static string? AppDataDirectoryOverride { get; set; }
+
     public static string AppDataDirectory =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QuadExplorer");
+        AppDataDirectoryOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QuadExplorer");
 
     public string FilePath { get; }
 

@@ -26,15 +26,28 @@ public sealed class AppServices : IDisposable
             // 실패하면 색인 스레드가 다시 시도한다.
         }
         Search = new SearchService(Database);
-        var options = new IndexingOptions { Root = @"D:\" };
-        options.ExcludedPaths.Add(SettingsService.AppDataDirectory);
-        string temp = Path.GetTempPath();
-        if (!string.IsNullOrEmpty(temp)) options.ExcludedPaths.Add(temp);
+        SearchRoot = AppOptions.Current.SearchRoot ?? @"D:\";
+        var options = new IndexingOptions { Root = SearchRoot };
+        // 제외 폴더가 검색 루트 자신이거나 그 상위이면 전부 제외되어 버리므로 넣지 않는다(테스트용 루트가 TEMP 아래인 경우).
+        void Exclude(string? dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return;
+            if (PathUtil.IsSameOrDescendant(SearchRoot, dir)) return;
+            options.ExcludedPaths.Add(dir);
+        }
+        Exclude(SettingsService.AppDataDirectory);
+        Exclude(Path.GetTempPath());
         Indexing = new IndexingService(Database, options);
         Runner = new OperationRunner(Operations);
     }
 
     public static AppServices Current { get; set; } = null!;
+
+    /// <summary>검색 색인 범위(기본 D:\, 테스트에서는 --search-root).</summary>
+    public string SearchRoot { get; }
+
+    /// <summary>화면에 보여 줄 검색 범위 이름(예: "D:\").</summary>
+    public string SearchRootDisplay => SearchRoot.Length <= 3 ? SearchRoot : PathUtil.GetDisplayName(SearchRoot);
 
     public SettingsService Settings { get; }
     public FavoritesService Favorites { get; }

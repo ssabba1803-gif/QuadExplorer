@@ -56,6 +56,7 @@ public partial class MainWindow : Window
         {
             ExplorerPanel p = _panels[i];
             p.SetIndex(i);
+            System.Windows.Automation.AutomationProperties.SetAutomationId(p, "Panel" + (i + 1));
             p.ActivatedByUser += (_, _) => SetActive(p);
             p.OpenLocationRequested += OpenLocationInActivePanel;
         }
@@ -101,6 +102,9 @@ public partial class MainWindow : Window
         CompareBySize.IsChecked = _compare.Method == CompareMethod.SizeAndDate;
 
         FavoritesList.ItemsSource = _s.Favorites.Items;
+        SearchScopeText.Text = _s.SearchRootDisplay;
+        SearchScopeBorder.ToolTip = "검색 범위: " + _s.SearchRoot;
+        SearchPlaceholder.Text = (_s.SearchRoot.Length <= 3 ? _s.SearchRoot.TrimEnd('\\') + " 드라이브" : _s.SearchRootDisplay) + "에서 파일·폴더 이름 검색 (Ctrl+F)";
         FolderTree.FolderInvoked += async path => await _active.NavigateAsync(path);
         FolderTree.CollapseRequested += () => SetTreeVisible(false);
 
@@ -644,6 +648,11 @@ public partial class MainWindow : Window
         }, _s.Settings.Current.ShowHidden);
         Add("Windows 시작 시 실행 (F8로 열기)", () =>
         {
+            if (AppOptions.Current.IsTestProfile)
+            {
+                MessageDialog.Info(this, "시작 프로그램", "테스트 프로필에서는 시작 프로그램 등록을 바꾸지 않습니다.");
+                return;
+            }
             bool now = StartupRegistration.IsEnabled();
             string exe = Environment.ProcessPath ?? string.Empty;
             if (!StartupRegistration.SetEnabled(!now, exe))
@@ -811,17 +820,20 @@ public partial class MainWindow : Window
             NativeMethods.AppendMenu(sysMenu, NativeMethods.MF_STRING, (UIntPtr)SysCmdExit, "완전 종료\tAlt+F4");
         }
 
-        _hotkeyRegistered = NativeMethods.RegisterHotKey(_hwnd, HotkeyId, NativeMethods.MOD_NOREPEAT, NativeMethods.VK_F8);
-        if (!_hotkeyRegistered)
+        _hotkeyRegistered = !AppOptions.Current.NoHotkey && NativeMethods.RegisterHotKey(_hwnd, HotkeyId, NativeMethods.MOD_NOREPEAT, NativeMethods.VK_F8);
+        if (!_hotkeyRegistered && !AppOptions.Current.NoHotkey)
         {
             Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
                 ShowTransientMessage("F8 단축키를 등록하지 못했습니다(다른 프로그램이 사용 중). 트레이 아이콘으로 열 수 있습니다."));
         }
 
-        _tray = new TrayIcon(_hwnd);
-        _tray.OpenRequested += ShowAndActivate;
-        _tray.ExitRequested += ExitApplication;
-        _tray.Show();
+        if (!AppOptions.Current.NoTray)
+        {
+            _tray = new TrayIcon(_hwnd);
+            _tray.OpenRequested += ShowAndActivate;
+            _tray.ExitRequested += ExitApplication;
+            _tray.Show();
+        }
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)

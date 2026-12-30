@@ -18,8 +18,8 @@ namespace QuadExplorer;
 /// </summary>
 public partial class App : Application
 {
-    private const string MutexName = @"Local\QuadExplorer.SingleInstance";
-    private const string ShowEventName = @"Local\QuadExplorer.ShowWindow";
+    private static string MutexName => @"Local\QuadExplorer.SingleInstance" + AppOptions.Current.InstanceSuffix;
+    private static string ShowEventName => @"Local\QuadExplorer.ShowWindow" + AppOptions.Current.InstanceSuffix;
 
     private Mutex? _mutex;
     private EventWaitHandle? _showEvent;
@@ -29,6 +29,12 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        AppOptions.Current = AppOptions.Parse(e.Args);
+        if (AppOptions.Current.TestProfile != null)
+        {
+            SettingsService.AppDataDirectoryOverride = AppOptions.Current.TestProfile;
+            try { System.IO.Directory.CreateDirectory(AppOptions.Current.TestProfile); } catch (Exception) { }
+        }
         bool createdNew;
         try
         {
@@ -68,7 +74,7 @@ public partial class App : Application
 
         _window = new MainWindow(_services);
         MainWindow = _window;
-        bool background = e.Args.Any(a => string.Equals(a, StartupRegistration.BackgroundArgument, StringComparison.OrdinalIgnoreCase));
+        bool background = AppOptions.Current.Background;
         if (background)
         {
             // Windows 시작 시: 창 없이 대기(F8 또는 트레이로 열기). HWND는 단축키·트레이를 위해 만든다.

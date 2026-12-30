@@ -1,0 +1,73 @@
+name: release
+
+# v* 태그를 푸시하면 빌드·테스트·단일 파일 게시 후 GitHub Release를 만들고 QuadExplorer.exe를 첨부한다.
+# 릴리스 노트는 release-notes/<태그>.md 가 있으면 그 내용을 쓴다.
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'existing tag to (re)build the release for'
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Resolve tag
+        id: tag
+        shell: pwsh
+        run: |
+          $t = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          "name=$t" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.name }}
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Unit tests
+        run: dotnet test tests/QuadExplorer.Tests/QuadExplorer.Tests.csproj -c Release
+
+      - name: Publish single-file exe
+        run: >
+          dotnet publish src/QuadExplorer/QuadExplorer.csproj -c Release -r win-x64
+          -p:PublishSingleFile=true -p:SelfContained=true
+          -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+          -p:PublishTrimmed=false -p:DebugType=embedded
+          -o publish
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.tag.outputs.name }}"
+          $exe = Get-Item publish/QuadExplorer.exe
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$sha  QuadExplorer.exe" | Out-File -Encoding ascii publish/QuadExplorer.exe.sha256
+          $notesFile = "release-notes/$tag.md"
+          if (Test-Path $notesFile) { $notes = Get-Content $notesFile -Raw -Encoding utf8 } else { $notes = "QuadExplorer $tag" }
+          $notes = $notes.Replace('{{SHA256}}', $sha).Replace('{{SIZE}}', $exe.Length.ToString('N0'))
+          Set-Content -Path publish/notes.md -Value $notes -Encoding utf8
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag publish/QuadExplorer.exe publish/QuadExplorer.exe.sha256 --clobber
+            gh release edit $tag --notes-file publish/notes.md
+          } else {
+            gh release create $tag publish/QuadExplorer.exe publish/QuadExplorer.exe.sha256 --title "QuadExplorer $tag" --notes-file publish/notes.md
+          }
+          "sha256=$sha size=$($exe.Length)"

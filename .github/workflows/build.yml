@@ -6,12 +6,18 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
 jobs:
   build:
     runs-on: windows-latest
-    env:
-      DOTNET_CLI_TELEMETRY_OPTOUT: 1
-      DOTNET_NOLOGO: 1
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -26,8 +32,8 @@ jobs:
       - name: Build (Release)
         run: dotnet build QuadExplorer.sln -c Release --no-restore
 
-      - name: Test
-        run: dotnet test tests/QuadExplorer.Tests/QuadExplorer.Tests.csproj -c Release --no-build --logger "trx;LogFileName=test-results.trx"
+      - name: Unit + red-team tests
+        run: dotnet test tests/QuadExplorer.Tests/QuadExplorer.Tests.csproj -c Release --no-build --logger "trx;LogFileName=unit-results.trx" --logger "console;verbosity=normal"
 
       - name: Publish single-file exe (win-x64, self-contained)
         run: >
@@ -37,7 +43,14 @@ jobs:
           -p:PublishTrimmed=false -p:DebugType=embedded
           -o publish
 
-      - name: Upload artifact
+      - name: Exe size and SHA-256
+        shell: pwsh
+        run: |
+          $f = Get-Item publish/QuadExplorer.exe
+          $h = (Get-FileHash $f -Algorithm SHA256).Hash
+          "QuadExplorer.exe  size=$($f.Length) bytes  sha256=$h" | Tee-Object -FilePath publish/QuadExplorer.exe.sha256.txt
+
+      - name: Upload exe
         uses: actions/upload-artifact@v4
         with:
           name: QuadExplorer-win-x64
@@ -48,6 +61,52 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results
-          path: tests/QuadExplorer.Tests/TestResults/*.trx
+          name: unit-test-results
+          path: |
+            tests/QuadExplorer.Tests/TestResults/*.trx
+            publish/QuadExplorer.exe.sha256.txt
           if-no-files-found: ignore
+
+  ui-tests:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Download exe
+        uses: actions/download-artifact@v4
+        with:
+          name: QuadExplorer-win-x64
+          path: publish
+
+      - name: Screen info
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::AllScreens | Format-List
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Root, Free
+
+      - name: Build UI tests
+        run: dotnet build tests/QuadExplorer.UITests/QuadExplorer.UITests.csproj -c Release
+
+      - name: UI automation tests (FlaUI)
+        env:
+          QE_EXE: ${{ github.workspace }}\publish\QuadExplorer.exe
+          QE_ARTIFACTS: ${{ github.workspace }}\ui-artifacts
+        run: dotnet test tests/QuadExplorer.UITests/QuadExplorer.UITests.csproj -c Release --no-build --logger "trx;LogFileName=ui-results.trx" --logger "console;verbosity=normal" --blame-hang-timeout 10m
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots-and-logs
+          path: |
+            ui-artifacts/**
+            tests/QuadExplorer.UITests/TestResults/**
+          if-no-files-found: warn

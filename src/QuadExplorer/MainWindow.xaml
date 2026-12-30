@@ -92,8 +92,8 @@
                 <Border x:Name="SearchBorder" Grid.Column="2" Width="520" Margin="10,4" Background="{StaticResource InputBrush}" BorderBrush="{StaticResource LineBrush}"
                         BorderThickness="1" CornerRadius="4" WindowChrome.IsHitTestVisibleInChrome="True">
                     <DockPanel>
-                        <Border DockPanel.Dock="Left" Margin="4,3" Padding="6,0" CornerRadius="3" Background="{StaticResource SelectionBrush}" ToolTip="검색 범위: D 드라이브 전체">
-                            <TextBlock Text="D:\" FontSize="11" VerticalAlignment="Center" />
+                        <Border x:Name="SearchScopeBorder" DockPanel.Dock="Left" Margin="4,3" Padding="6,0" CornerRadius="3" Background="{StaticResource SelectionBrush}" ToolTip="검색 범위: D 드라이브 전체">
+                            <TextBlock x:Name="SearchScopeText" Text="D:\" FontSize="11" VerticalAlignment="Center" MaxWidth="120" TextTrimming="CharacterEllipsis" />
                         </Border>
                         <Button x:Name="ClearSearchButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Click="OnClearSearch" Visibility="Collapsed" ToolTip="검색 지우기 (Esc)" Margin="2">
                             <TextBlock Text="&#xE711;" Style="{StaticResource GlyphText}" FontSize="10" />
@@ -110,7 +110,7 @@
                 <StackPanel x:Name="StatusPanel" Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0,8,0" Background="Transparent"
                             WindowChrome.IsHitTestVisibleInChrome="True" MouseLeftButtonUp="OnStatusClick">
                     <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="{StaticResource StatusAmberBrush}" VerticalAlignment="Center" />
-                    <TextBlock x:Name="StatusText" Text="색인 준비 중" Margin="6,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}"
+                    <TextBlock x:Name="StatusText" AutomationProperties.AutomationId="IndexStatusText" Text="색인 준비 중" Margin="6,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}"
                                MaxWidth="260" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
 

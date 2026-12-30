@@ -13,6 +13,7 @@ public partial class MessageDialog : Window
     {
         InitializeComponent();
         TitleText.Text = title;
+        Title = title;
         MessageText.Text = message;
         if (!string.IsNullOrEmpty(detail))
         {
@@ -29,6 +30,7 @@ public partial class MessageDialog : Window
                 IsDefault = i == defaultIndex,
                 IsCancel = i == cancelIndex,
             };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(b, "DialogButton" + i);
             b.Click += (_, _) =>
             {
                 _result = index;
