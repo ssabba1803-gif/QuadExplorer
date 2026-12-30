@@ -730,6 +730,57 @@ public sealed class UiTests
         }, "progress");
     }
 
+    // 19. 컨텍스트 메뉴(Shift+F10): 셸 메뉴 또는 대체 메뉴에 앱 항목 "경로 복사"가 있고 동작한다
+    [SkippableFact]
+    public void T19_ContextMenu_CopyPath()
+    {
+        using var s = AppSession.Start("ctxmenu", _out, d => Touch(Path.Combine(d, "menu-target.txt")));
+        Run(s, () =>
+        {
+            s.Select(1, "menu-target.txt");
+            s.Press(VirtualKeyShort.SHIFT, VirtualKeyShort.F10);
+            AutomationElement? item = Poll.Value(() =>
+                s.Automation.GetDesktop().FindAllDescendants(s.Cf.ByControlType(ControlType.MenuItem))
+                    .FirstOrDefault(m => m.Name.StartsWith("경로 복사")), AppSession.Long);
+            Assert.NotNull(item);
+            var allNames = s.Automation.GetDesktop().FindAllDescendants(s.Cf.ByControlType(ControlType.MenuItem)).Select(m => m.Name).ToList();
+            _out.WriteLine("메뉴 항목: " + string.Join(" | ", allNames));
+            s.Screenshot("context_menu");
+            s.Click(item!);
+            string expected = Path.Combine(s.Data, "menu-target.txt");
+            Poll.Until(() => ClipboardText() == expected, AppSession.Short, "클립보드 = 경로: " + ClipboardText());
+            // Ctrl+Shift+C도 같은 동작
+            s.Select(1, "menu-target.txt");
+            SetClipboardText("x");
+            s.Press(VirtualKeyShort.CONTROL, VirtualKeyShort.SHIFT, VirtualKeyShort.KEY_C);
+            Poll.Until(() => ClipboardText() == expected, AppSession.Short, "Ctrl+Shift+C 경로 복사");
+        }, "ctxmenu");
+    }
+
+    private static string? ClipboardText()
+    {
+        string? text = null;
+        var t = new Thread(() =>
+        {
+            try { text = System.Windows.Forms.Clipboard.GetText(); } catch (Exception) { }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join(5000);
+        return text;
+    }
+
+    private static void SetClipboardText(string value)
+    {
+        var t = new Thread(() =>
+        {
+            try { System.Windows.Forms.Clipboard.SetText(value); } catch (Exception) { }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join(5000);
+    }
+
     // 17. 손상된 settings.json / index.db로 시작
     [SkippableFact]
     public void T17_CorruptSettingsAndDatabase_Recover()

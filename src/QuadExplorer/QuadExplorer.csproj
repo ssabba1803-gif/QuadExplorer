@@ -11,7 +11,7 @@
     <AssemblyName>QuadExplorer</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>1.0.0</Version>
+    <Version>0.1.0</Version>
     <Product>QuadExplorer</Product>
     <Description>초경량 4분할 파일 탐색기</Description>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>

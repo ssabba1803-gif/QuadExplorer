@@ -13,6 +13,7 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>QuadExplorer.UITests</RootNamespace>
     <NoWarn>$(NoWarn);CA1416;CS8600;CS8602;CS8604</NoWarn>
   </PropertyGroup>
