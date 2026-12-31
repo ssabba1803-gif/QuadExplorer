@@ -29,6 +29,9 @@ public sealed class AppSettings
 
     public List<FavoriteItem> Favorites { get; set; } = new();
 
+    /// <summary>기본 즐겨찾기(바탕 화면·다운로드)를 이미 한 번 채웠는지. 사용자가 모두 지워도 다시 생기지 않게 한다.</summary>
+    public bool FavoritesInitialized { get; set; }
+
     public bool ShowHidden { get; set; }
 
     public SortField SearchSortField { get; set; } = SortField.Name;

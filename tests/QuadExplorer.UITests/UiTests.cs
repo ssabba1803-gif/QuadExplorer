@@ -1,12 +1,15 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Definitions;
 using FlaUI.Core.Input;
 using FlaUI.Core.WindowsAPI;
+using QuadExplorer.Services;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -1017,5 +1020,137 @@ public sealed class UiTests
                 }
             }
         }, "favpanel");
+    }
+
+    /// <summary>이 PC에 실제로 있는 표준 폴더(바탕 화면·다운로드) — 앱이 기본 즐겨찾기로 넣는 것과 같은 규칙.</summary>
+    private static IReadOnlyList<QuickFolder> StandardFolders() => ShellFolders.GetQuickFolders();
+
+    private static List<string> FavoriteChipNames(AppSession s) =>
+        s.Main.FindAllDescendants(s.Cf.ByControlType(ControlType.Button))
+            .Select(b => b.Name)
+            .Where(n => !string.IsNullOrEmpty(n) && n.EndsWith(" 즐겨찾기", StringComparison.Ordinal))
+            .ToList();
+
+    // 24. 최초 실행(설정 없음): 바탕 화면·다운로드(있는 폴더만)가 즐겨찾기 바에 1·2·3·4 버튼과 함께 자동으로 붙는다.
+    //     지우면 다시 실행해도 되살아나지 않는다.
+    [SkippableFact]
+    public void T24_DefaultFavorites_SeededOnFirstRun_RemovedStayGone()
+    {
+        using var s = AppSession.Start("favdefault", _out);
+        Run(s, () =>
+        {
+            IReadOnlyList<QuickFolder> expected = StandardFolders();
+            _out.WriteLine("이 PC의 표준 폴더: " + string.Join(", ", expected.Select(f => $"{f.Label}={f.Path}")));
+            Assert.True(expected.Count > 0, "이 PC에 바탕 화면·다운로드 폴더가 하나도 없습니다.");
+
+            AutomationElement ByName(string name) =>
+                Poll.Value(() => s.Main.FindFirstDescendant(s.Cf.ByName(name)), AppSession.Short)
+                ?? throw new InvalidOperationException($"'{name}' 없음");
+
+            // 기본 즐겨찾기 칩 + 옆의 1·2·3·4 버튼
+            foreach (QuickFolder f in expected)
+            {
+                Assert.NotNull(ByName(f.Label + " 즐겨찾기"));
+                for (int i = 1; i <= 4; i++) Assert.NotNull(ByName($"{f.Label} {i}번 패널에서 열기"));
+            }
+            // 없는 폴더는 즐겨찾기에 붙지 않는다.
+            var existingLabels = expected.Select(f => f.Label).ToList();
+            foreach (string label in new[] { ShellFolders.DesktopLabel, ShellFolders.DownloadsLabel })
+                if (!existingLabels.Contains(label)) Assert.DoesNotContain(label + " 즐겨찾기", FavoriteChipNames(s));
+            Assert.Equal(expected.Count, FavoriteChipNames(s).Count);
+
+            // 1·2·3·4 버튼: 누르면 그 번호의 패널이 기본 즐겨찾기 폴더로 이동한다.
+            for (int i = 0; i < expected.Count; i++)
+            {
+                int panel = i + 2; // 첫 번째(바탕 화면)는 2번, 두 번째(다운로드)는 3번 패널
+                ByName($"{expected[i].Label} {panel}번 패널에서 열기").AsButton().Invoke();
+                Poll.Until(() => AppSession.PathEq(s.Location(panel), expected[i].Path), AppSession.Long,
+                    $"패널 {panel} → {expected[i].Label}: {s.Location(panel)}");
+            }
+
+            // 설정 파일에 기본 즐겨찾기와 초기화 완료가 저장된다.
+            using (JsonDocument doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(s.Profile, "settings.json"))))
+            {
+                Assert.True(doc.RootElement.GetProperty("FavoritesInitialized").GetBoolean(), "FavoritesInitialized");
+                string[] saved = doc.RootElement.GetProperty("Favorites").EnumerateArray()
+                    .Select(f => f.GetProperty("Path").GetString() ?? string.Empty).ToArray();
+                Assert.Equal(expected.Select(f => f.Path).ToArray(), saved);
+            }
+
+            // 사용자가 즐겨찾기에서 지운다(칩 오른쪽 클릭 → 즐겨찾기에서 제거).
+            foreach (QuickFolder f in expected)
+            {
+                AutomationElement chip = ByName(f.Label + " 즐겨찾기");
+                System.Drawing.Rectangle r = chip.BoundingRectangle;
+                s.Foreground();
+                Mouse.MoveTo(new System.Drawing.Point(r.Left + r.Width / 2, r.Top + r.Height / 2));
+                Thread.Sleep(150);
+                Mouse.Click(MouseButton.Right);
+                AutomationElement? remove = Poll.Value(() => s.Automation.GetDesktop().FindAllDescendants(s.Cf.ByControlType(ControlType.MenuItem))
+                    .FirstOrDefault(m => m.Name == "즐겨찾기에서 제거"), AppSession.Long);
+                Assert.NotNull(remove);
+                s.Screenshot("fav_remove_menu_" + f.Label);
+                s.Click(remove!);
+                Poll.Until(() => s.Main.FindFirstDescendant(s.Cf.ByName(f.Label + " 즐겨찾기")) == null,
+                    AppSession.Short, f.Label + " 즐겨찾기 제거");
+            }
+            Assert.Empty(FavoriteChipNames(s));
+
+            // 다시 실행해도 지운 기본 즐겨찾기는 되살아나지 않는다.
+            s.CloseApp();
+            s.Relaunch();
+            Assert.Empty(FavoriteChipNames(s));
+        }, "favdefault");
+    }
+
+    // 25. 기존 사용자: 저장된 즐겨찾기는 그대로 두고, 없는 기본 즐겨찾기만 중복 없이 한 번 붙는다.
+    [SkippableFact]
+    public void T25_DefaultFavorites_ExistingFavoritesKept_NoDuplicates()
+    {
+        IReadOnlyList<QuickFolder> std = StandardFolders();
+        string? desktop = std.FirstOrDefault(f => f.Label == ShellFolders.DesktopLabel)?.Path;
+        using var s = AppSession.Start("favkeep", _out, d =>
+        {
+            foreach (string n in new[] { "favA", "favB" }) Touch(Path.Combine(d, n, n + ".txt"));
+        }, favoritesFromData: d =>
+        {
+            var list = new List<(string Path, string Name)> { (Path.Combine(d, "favA"), "favA") };
+            // 바탕 화면과 같은 폴더를 다른 이름·대소문자·끝 구분자로 이미 저장해 둔다 → 중복으로 넣으면 안 된다.
+            if (desktop != null) list.Add((desktop.ToUpperInvariant() + "\\", "내 바탕 화면"));
+            list.Add((Path.Combine(d, "favB"), "favB"));
+            return list.ToArray();
+        }, favoritesInitialized: false);
+        Run(s, () =>
+        {
+            AutomationElement ByName(string name) =>
+                Poll.Value(() => s.Main.FindFirstDescendant(s.Cf.ByName(name)), AppSession.Short)
+                ?? throw new InvalidOperationException($"'{name}' 없음");
+
+            // 기존 즐겨찾기는 덮어쓰지 않는다.
+            Assert.NotNull(ByName("favA 즐겨찾기"));
+            Assert.NotNull(ByName("favB 즐겨찾기"));
+            // 빠진 기본 즐겨찾기만, 이미 있는 폴더는 빼고 붙는다.
+            foreach (QuickFolder f in std)
+            {
+                if (f.Label == ShellFolders.DesktopLabel && desktop != null)
+                {
+                    Assert.NotNull(ByName("내 바탕 화면 즐겨찾기"));
+                    Assert.DoesNotContain(ShellFolders.DesktopLabel + " 즐겨찾기", FavoriteChipNames(s));
+                }
+                else
+                {
+                    Assert.NotNull(ByName(f.Label + " 즐겨찾기"));
+                }
+            }
+            List<string> chipsBefore = FavoriteChipNames(s);
+            _out.WriteLine("즐겨찾기 칩: " + string.Join(" | ", chipsBefore));
+            Assert.Equal(chipsBefore.Distinct(StringComparer.Ordinal).Count(), chipsBefore.Count);
+
+            // 다시 실행해도 같은 목록(추가·중복 없음).
+            s.CloseApp();
+            s.Relaunch();
+            List<string> chipsAfter = FavoriteChipNames(s);
+            Assert.Equal(chipsBefore.OrderBy(x => x, StringComparer.Ordinal), chipsAfter.OrderBy(x => x, StringComparer.Ordinal));
+        }, "favkeep");
     }
 }
