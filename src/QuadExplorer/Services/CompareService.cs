@@ -317,6 +317,8 @@ public sealed class FileDiffDocument
     public bool IsBinary { get; init; }
     public bool BinaryEqual { get; init; }
     public long FirstDifferenceOffset { get; init; } = -1;
+    /// <summary>줄 수가 <see cref="FileDiffService.MaxTextLines"/>를 넘어 전체 diff를 계산하지 않았을 때 true.</summary>
+    public bool TooManyLines { get; init; }
     public string? Message { get; init; }
     public string LeftEncoding { get; init; } = string.Empty;
     public string RightEncoding { get; init; } = string.Empty;
@@ -328,6 +330,8 @@ public sealed class FileDiffDocument
 public static class FileDiffService
 {
     public const long MaxTextBytes = 20L * 1024 * 1024;
+    /// <summary>텍스트 비교를 시도하는 최대 줄 수(양쪽 각각). 짧은 줄이 수백만 개인 파일(20MB 이하)에서 메모리·CPU가 폭증하지 않도록 전체 diff 전에 막는다.</summary>
+    public const int MaxTextLines = 100_000;
 
     public static FileDiffDocument Load(string leftPath, string rightPath, CancellationToken ct)
     {
@@ -363,6 +367,21 @@ public static class FileDiffService
         ct.ThrowIfCancellationRequested();
         string lt = EncodingDetector.Decode(lb, lb.Length, out string lEnc);
         string rt = EncodingDetector.Decode(rb, rb.Length, out string rEnc);
+        int lLineCount = TextDiff.CountLinesUpTo(lt, MaxTextLines);
+        int rLineCount = TextDiff.CountLinesUpTo(rt, MaxTextLines);
+        if (lLineCount > MaxTextLines || rLineCount > MaxTextLines)
+        {
+            static string Count(int n) => n > MaxTextLines ? $"{MaxTextLines + 1:N0}줄 이상" : $"{n:N0}줄";
+            return new FileDiffDocument
+            {
+                LeftPath = PathUtil.FromIo(leftPath),
+                RightPath = PathUtil.FromIo(rightPath),
+                LeftEncoding = lEnc,
+                RightEncoding = rEnc,
+                TooManyLines = true,
+                Message = $"줄이 너무 많아 텍스트 비교를 하지 않았습니다(왼쪽 {Count(lLineCount)}, 오른쪽 {Count(rLineCount)}, 텍스트 비교 한도 {MaxTextLines:N0}줄): 전체 diff를 계산하지 않았습니다.",
+            };
+        }
         string[] la = TextDiff.SplitLines(lt);
         string[] ra = TextDiff.SplitLines(rt);
         List<Edit> edits = TextDiff.DiffLines(la, ra, ct);
