@@ -237,6 +237,16 @@
                            ToolTip="드래그: 네 패널 크기 동시 조절 · 더블클릭: 50/50" />
                 </Grid>
             </Grid>
+
+            <!-- ===== 작업 완료 요약 토스트(3초, 클릭 방해 없음) ===== -->
+            <Border x:Name="OperationToast" Grid.Row="2" Grid.RowSpan="2" Panel.ZIndex="50"
+                    HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,28"
+                    Background="{StaticResource InputBrush}" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1"
+                    CornerRadius="6" Padding="16,9" IsHitTestVisible="False" Visibility="Collapsed"
+                    AutomationProperties.AutomationId="OperationToast">
+                <TextBlock x:Name="OperationToastText" AutomationProperties.AutomationId="OperationToastText"
+                           Foreground="{StaticResource TextBrush}" FontWeight="SemiBold" />
+            </Border>
         </Grid>
     </Border>
 </Window>

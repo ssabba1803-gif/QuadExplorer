@@ -347,20 +347,7 @@ public static class FileDiffService
         bool binary = EncodingDetector.LooksBinary(lHead, lHeadLen) || EncodingDetector.LooksBinary(rHead, rHeadLen);
         bool tooLarge = lf.Length > MaxTextBytes || rf.Length > MaxTextBytes;
         if (binary || tooLarge)
-        {
-            ContentCompareResult r = CompareService.CompareContent(leftPath, rightPath, ct);
-            string kind = binary ? "바이너리 파일" : $"파일이 너무 큽니다({FileItem.FormatSizeHuman(Math.Max(lf.Length, rf.Length))}, 텍스트 비교 한도 20MB)";
-            string msg = r.Equal ? $"{kind}: 같음" : $"{kind}: 다름 — 처음 다른 위치 0x{r.FirstDifferenceOffset:X} ({r.FirstDifferenceOffset:N0}바이트)";
-            return new FileDiffDocument
-            {
-                LeftPath = PathUtil.FromIo(leftPath),
-                RightPath = PathUtil.FromIo(rightPath),
-                IsBinary = true,
-                BinaryEqual = r.Equal,
-                FirstDifferenceOffset = r.FirstDifferenceOffset,
-                Message = msg,
-            };
-        }
+            return BinaryOrSizeSummary(leftPath, rightPath, binary, lf.Length, rf.Length, ct);
 
         // 1차 검사: 전체 파일을 읽어 byte[]·문자열·줄 배열을 만들기 전에 스트림으로 줄 수를 세고, 한도를 넘는 즉시 읽기를 멈춘다.
         // 줄은 최소 1바이트(줄바꿈)를 쓰므로 파일 크기가 한도 이하이면 줄 수가 한도를 넘을 수 없어 세지 않는다( null ).
@@ -369,9 +356,14 @@ public static class FileDiffService
         if (lFileLines > MaxTextLines || rFileLines > MaxTextLines)
             return TooManyLines(leftPath, rightPath, lFileLines, rFileLines, string.Empty, string.Empty);
 
-        byte[] lb = ReadAllShared(leftPath);
-        byte[] rb = ReadAllShared(rightPath);
+        AfterSizeCheckHookForTest?.Invoke(leftPath);
+        // 크기 검사 뒤 파일이 커졌을 수 있다(TOCTOU). 스트림에서 한도+1바이트까지만 읽고 넘으면 즉시 멈춰
+        // 메모리를 더 쓰지 않고 바이너리/크기 요약으로 전환한다.
+        byte[]? lb = ReadAllShared(leftPath, MaxTextBytes, out long lRead, ct);
+        byte[]? rb = ReadAllShared(rightPath, MaxTextBytes, out long rRead, ct);
         ct.ThrowIfCancellationRequested();
+        if (lb == null || rb == null)
+            return BinaryOrSizeSummary(leftPath, rightPath, binary: false, Math.Max(lf.Length, lRead), Math.Max(rf.Length, rRead), ct);
         string lt = EncodingDetector.Decode(lb, lb.Length, out string lEnc);
         string rt = EncodingDetector.Decode(rb, rb.Length, out string rEnc);
         // 2차 방어: 줄을 나누는 도중에 한도를 넘는 즉시 그만두고 줄 배열을 끝까지 만들지 않는다.
@@ -398,6 +390,26 @@ public static class FileDiffService
             Lines = lines,
             DifferenceCount = diffBlocks,
             Message = diffBlocks == 0 ? (lb.AsSpan().SequenceEqual(rb) ? "두 파일이 같습니다." : "텍스트 내용은 같습니다(인코딩 또는 줄바꿈 차이).") : null,
+        };
+    }
+
+    /// <summary>테스트용 훅: 크기·줄 수 검사를 마치고 실제로 파일을 읽기 직전에 호출된다(검사 뒤 파일이 커지는 TOCTOU 재현용).</summary>
+    internal static Action<string>? AfterSizeCheckHookForTest;
+
+    private static FileDiffDocument BinaryOrSizeSummary(string leftPath, string rightPath, bool binary, long lSize, long rSize, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ContentCompareResult r = CompareService.CompareContent(leftPath, rightPath, ct);
+        string kind = binary ? "바이너리 파일" : $"파일이 너무 큽니다({FileItem.FormatSizeHuman(Math.Max(lSize, rSize))}, 텍스트 비교 한도 20MB)";
+        string msg = r.Equal ? $"{kind}: 같음" : $"{kind}: 다름 — 처음 다른 위치 0x{r.FirstDifferenceOffset:X} ({r.FirstDifferenceOffset:N0}바이트)";
+        return new FileDiffDocument
+        {
+            LeftPath = PathUtil.FromIo(leftPath),
+            RightPath = PathUtil.FromIo(rightPath),
+            IsBinary = true,
+            BinaryEqual = r.Equal,
+            FirstDifferenceOffset = r.FirstDifferenceOffset,
+            Message = msg,
         };
     }
 
@@ -469,12 +481,32 @@ public static class FileDiffService
         return lines;
     }
 
-    /// <summary>다른 프로그램이 쓰는 중인 파일(로그 등)도 읽을 수 있게 공유 모드로 전부 읽는다.</summary>
-    private static byte[] ReadAllShared(string path)
+    /// <summary>
+    /// 다른 프로그램이 쓰는 중인 파일(로그 등)도 읽을 수 있게 공유 모드로 읽는다.
+    /// 단일 스트림에서 <paramref name="maxBytes"/> + 1바이트까지만 읽고, 넘으면 즉시 멈추고 null을 돌려준다(더 읽지 않음).
+    /// </summary>
+    internal static byte[]? ReadAllShared(string path, long maxBytes, out long totalRead, CancellationToken ct = default)
     {
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var ms = new MemoryStream(fs.CanSeek ? (int)Math.Min(fs.Length, int.MaxValue) : 0);
-        fs.CopyTo(ms);
+        if (maxBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        totalRead = 0;
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan);
+        long initial = 0;
+        try { if (fs.CanSeek) initial = fs.Length; } catch (Exception) { }
+        int capacity = (int)Math.Min(initial, Math.Min(maxBytes, int.MaxValue));
+        using var ms = new MemoryStream(capacity);
+        byte[] buf = new byte[65536];
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            long remaining = maxBytes - totalRead + 1;
+            int want = (int)Math.Min(buf.Length, remaining);
+            if (want <= 0) return null;
+            int n = fs.Read(buf, 0, want);
+            if (n == 0) break;
+            totalRead += n;
+            if (totalRead > maxBytes) return null;
+            ms.Write(buf, 0, n);
+        }
         return ms.ToArray();
     }
 

@@ -260,6 +260,9 @@ public sealed class FileSystemService
         return target;
     }
 
+    /// <summary>테스트용 훅: 대소문자 전용 폴더 이름 변경의 두 번째 이동 직전에 호출된다(실패 시 롤백 재현용).</summary>
+    internal static Action<string, string>? BeforeCaseOnlySecondMoveHookForTest;
+
     public static string Rename(string path, string newName)
     {
         string? error = PathUtil.ValidateName(newName);
@@ -279,7 +282,24 @@ public sealed class FileSystemService
             {
                 string temp = PathUtil.ToIo(Path.Combine(parent, "~qe_" + Guid.NewGuid().ToString("N")));
                 Directory.Move(ioSrc, temp);
-                Directory.Move(temp, ioDst);
+                try
+                {
+                    BeforeCaseOnlySecondMoveHookForTest?.Invoke(temp, ioDst);
+                    Directory.Move(temp, ioDst);
+                }
+                catch (Exception ex)
+                {
+                    // 두 번째 이동이 실패하면 폴더가 ~qe_... 임시 이름으로 남지 않게 반드시 원래 이름으로 되돌린다.
+                    try
+                    {
+                        Directory.Move(temp, ioSrc);
+                    }
+                    catch (Exception restoreEx)
+                    {
+                        throw new IOException($"대소문자 이름 변경에 실패했고 원래 이름으로 되돌리지도 못했습니다: {ex.Message} ({restoreEx.Message})", ex);
+                    }
+                    throw;
+                }
             }
             else
             {

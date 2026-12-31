@@ -72,6 +72,14 @@ public partial class App : Application
         _services = new AppServices();
         AppServices.Current = _services;
 
+        // 이전 실행이 강제 종료되며 남긴 24시간 이상 된 .quad-*.tmp(복사 임시 파일·설정 임시 파일)를
+        // 앱 데이터 폴더에서 백그라운드로 정리한다. 실패해도 앱 시작을 막지 않는다.
+        Task.Run(() =>
+        {
+            try { TempFileCleanup.CleanupStale(SettingsService.AppDataDirectory, TempFileCleanup.DefaultMaxAge); }
+            catch (Exception) { }
+        });
+
         _window = new MainWindow(_services);
         MainWindow = _window;
         bool background = AppOptions.Current.Background;
