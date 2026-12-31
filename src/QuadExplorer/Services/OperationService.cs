@@ -80,12 +80,14 @@ public sealed class WindowsRecycleBin : IRecycleBin
 /// </summary>
 public sealed class OperationService
 {
-    private const int LargeFileThreshold = 8 * 1024 * 1024;
     private const string ReparseRootCopyMessage = "링크(재분석 지점) 폴더는 복사하거나 이동할 수 없습니다. 링크 안의 원본 파일을 보호하기 위해 작업하지 않았습니다.";
     private const string ReparseRootMergeMessage = "링크(재분석 지점) 폴더는 다른 폴더에 병합할 수 없습니다. 링크 안의 원본 파일을 보호하기 위해 작업하지 않았습니다.";
 
     /// <summary>진행률 보고 최소 간격(ms). 테스트에서 0으로 낮춰 취소 시점을 결정적으로 만든다.</summary>
     internal static int ReportIntervalMs = 100;
+
+    /// <summary>테스트용 훅: 임시 파일에 청크를 쓴 직후 기록된 누적 바이트 수와 함께 호출된다(쓰기 실패·취소 시점 재현용).</summary>
+    internal static Action<long>? CopyWriteHookForTest;
     private const int BufferSize = 1024 * 1024;
 
     private readonly IRecycleBin _recycleBin;
@@ -539,8 +541,7 @@ public sealed class OperationService
         }
         try
         {
-            if (File.Exists(final)) ClearReadOnly(final);
-            CopyFileContents(st, src, final, len);
+            CopyFileContents(st, src, final);
             st.Result.CompletedItems++;
             if (deleteSource)
             {
@@ -572,25 +573,22 @@ public sealed class OperationService
         }
     }
 
-    private void CopyFileContents(State st, string src, string dst, long length)
+    private void CopyFileContents(State st, string src, string dst)
     {
-        if (length < LargeFileThreshold)
-        {
-            File.Copy(src, dst, true);
-            st.DoneBytes += length;
-            return;
-        }
-        // 큰 파일은 직접 스트림 복사해 진행률과 파일 중간 취소를 지원한다.
-        bool completed = false;
+        // 기존 대상을 직접 열어 덮어쓰면 취소·쓰기 실패 시 기존 내용이 잘리거나 사라진다.
+        // 대상과 같은 폴더의 임시 파일에 끝까지 쓰고 flush·길이 검증까지 마친 뒤에만
+        // 원자적 이름 바꾸기로 대상을 교체한다. 실패·취소 시에는 임시 파일만 지우고 기존 대상은 그대로 둔다.
+        string temp = Path.Combine(Path.GetDirectoryName(dst) ?? string.Empty,
+            ".quad-" + Guid.NewGuid().ToString("N").Substring(0, 16) + ".tmp");
+        bool committed = false;
         try
         {
+            long written = 0;
             using (var input = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, FileOptions.SequentialScan))
-            using (var output = new FileStream(dst, FileMode.Create, FileAccess.Write, FileShare.None, BufferSize, FileOptions.SequentialScan))
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, FileOptions.SequentialScan))
             {
-                try { output.SetLength(length); } catch (IOException) { }
                 byte[] buffer = new byte[BufferSize];
                 int read;
-                long written = 0;
                 while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
                 {
                     st.Ct.ThrowIfCancellationRequested();
@@ -598,26 +596,42 @@ public sealed class OperationService
                     written += read;
                     st.DoneBytes += read;
                     st.Report(src);
+                    CopyWriteHookForTest?.Invoke(written);
                 }
-                output.SetLength(written);
+                output.Flush(flushToDisk: true);
             }
+            // flush 뒤 임시 파일에 기록된 길이가 실제로 읽어 쓴 바이트 수와 같은지 검증한다.
+            long tempLength = new FileInfo(temp).Length;
+            if (tempLength != written)
+                throw new IOException($"임시 파일 크기가 기록한 바이트 수와 다릅니다({tempLength} != {written}).");
             try
             {
                 var srcInfo = new FileInfo(src);
-                File.SetLastWriteTimeUtc(dst, srcInfo.LastWriteTimeUtc);
-                File.SetAttributes(dst, srcInfo.Attributes);
+                File.SetLastWriteTimeUtc(temp, srcInfo.LastWriteTimeUtc);
+                File.SetAttributes(temp, srcInfo.Attributes);
             }
             catch (Exception)
             {
                 // 속성 복사 실패는 치명적이지 않다.
             }
-            completed = true;
+            // 교체 직전에만 기존 대상의 읽기 전용 속성을 푼다(그 전에 실패하면 대상 속성도 그대로).
+            if (File.Exists(dst)) ClearReadOnly(dst);
+            File.Move(temp, dst, overwrite: true);
+            committed = true;
         }
         finally
         {
-            if (!completed)
+            if (!committed)
             {
-                try { File.Delete(dst); } catch (Exception) { }
+                try
+                {
+                    if (File.Exists(temp)) ClearReadOnly(temp);
+                    File.Delete(temp);
+                }
+                catch (Exception)
+                {
+                    // 임시 파일 정리 실패가 원래 오류를 가리지 않게 한다.
+                }
             }
         }
     }
@@ -720,13 +734,13 @@ public sealed class OperationService
     /// 재분석 지점 루트 보호 회귀 테스트에 쓴다.
     /// </summary>
     internal OperationResult RunDirectoryTreeForTest(string srcRoot, string dstRoot, bool isMove,
-        Func<ConflictInfo, Task<ConflictDecision>> resolveConflict)
+        Func<ConflictInfo, Task<ConflictDecision>> resolveConflict, CancellationToken ct = default)
     {
         var st = new State
         {
             Request = new OperationRequest(isMove ? OperationKind.Move : OperationKind.Copy, new[] { srcRoot }, Path.GetDirectoryName(dstRoot) ?? string.Empty),
             Resolve = resolveConflict,
-            Ct = CancellationToken.None,
+            Ct = ct,
         };
         try
         {

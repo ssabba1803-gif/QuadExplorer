@@ -514,6 +514,189 @@ public class RedTeamTests
         public void Report(OperationProgress value) => _a(value);
     }
 
+    // ---------------- QUAD-001: 덮어쓰기는 같은 폴더 임시 파일에 쓴 뒤 원자적으로 교체 ----------------
+
+    private static byte[] PatternBytes(int length)
+    {
+        var b = new byte[length];
+        for (int i = 0; i < length; i++) b[i] = (byte)((i * 31 + 7) & 0xFF);
+        return b;
+    }
+
+    private static string[] NamesIn(string dir) =>
+        Directory.GetFileSystemEntries(dir).Select(p => Path.GetFileName(p)!).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+
+    [Fact]
+    public void Overwrite_CancelMidCopy_PreservesExistingTargetBytes()
+    {
+        using var tmp = new TempDir();
+        string big = tmp.Combine("src", "big.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(big)!);
+        using (var fs = new FileStream(big, FileMode.Create)) fs.SetLength(40L * 1024 * 1024);
+        string dest = tmp.Dir("dest");
+        string target = Path.Combine(dest, "big.bin");
+        byte[] original = PatternBytes(3 * 1024 * 1024 + 17);
+        File.WriteAllBytes(target, original);
+
+        var svc = new OperationService(new FakeRecycleBin());
+        using var cts = new CancellationTokenSource();
+        var progress = new SyncProgress(p =>
+        {
+            if (p.ProcessedBytes > 2 * 1024 * 1024) cts.Cancel();
+        });
+        OperationService.ReportIntervalMs = 0;
+        OperationResult r;
+        try
+        {
+            r = svc.Run(new OperationRequest(OperationKind.Copy, new[] { big }, dest), Always(ConflictAction.Overwrite), progress, cts.Token);
+        }
+        finally
+        {
+            OperationService.ReportIntervalMs = 100;
+        }
+        Assert.True(r.Cancelled);
+        Assert.Equal(original, File.ReadAllBytes(target));
+        Assert.Equal(new[] { "big.bin" }, NamesIn(dest));
+        Assert.True(File.Exists(big));
+    }
+
+    [Fact]
+    public void OverwriteMove_CancelMidCopy_KeepsSourceAndTarget()
+    {
+        using var tmp = new TempDir();
+        string srcDir = tmp.Dir("src");
+        string big = Path.Combine(srcDir, "big.bin");
+        using (var fs = new FileStream(big, FileMode.Create)) fs.SetLength(40L * 1024 * 1024);
+        string dstDir = tmp.Dir("dst");
+        string target = Path.Combine(dstDir, "big.bin");
+        byte[] original = PatternBytes(1024 * 1024 + 9);
+        File.WriteAllBytes(target, original);
+
+        var svc = new OperationService(new FakeRecycleBin());
+        using var cts = new CancellationTokenSource();
+        OperationService.CopyWriteHookForTest = written =>
+        {
+            if (written > 2 * 1024 * 1024) cts.Cancel();
+        };
+        OperationResult r;
+        try
+        {
+            r = svc.RunDirectoryTreeForTest(srcDir, dstDir, isMove: true, Always(ConflictAction.Overwrite), cts.Token);
+        }
+        finally
+        {
+            OperationService.CopyWriteHookForTest = null;
+        }
+        Assert.True(r.Cancelled);
+        Assert.Equal(original, File.ReadAllBytes(target));
+        Assert.Equal(new[] { "big.bin" }, NamesIn(dstDir));
+        Assert.True(File.Exists(big), "교체 성공 전에 원본이 삭제됨");
+    }
+
+    [Fact]
+    public void Overwrite_WriteFailure_PreservesExistingTargetBytes()
+    {
+        using var tmp = new TempDir();
+        string big = tmp.Combine("src", "big.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(big)!);
+        using (var fs = new FileStream(big, FileMode.Create)) fs.SetLength(20L * 1024 * 1024);
+        string dest = tmp.Dir("dest");
+        string target = Path.Combine(dest, "big.bin");
+        byte[] original = PatternBytes(64 * 1024 + 3);
+        File.WriteAllBytes(target, original);
+
+        var svc = new OperationService(new FakeRecycleBin());
+        OperationService.CopyWriteHookForTest = written =>
+        {
+            if (written > 2 * 1024 * 1024) throw new IOException("디스크 공간이 부족합니다(테스트).");
+        };
+        OperationResult r;
+        try
+        {
+            r = svc.Run(new OperationRequest(OperationKind.Copy, new[] { big }, dest), Always(ConflictAction.Overwrite), null, CancellationToken.None);
+        }
+        finally
+        {
+            OperationService.CopyWriteHookForTest = null;
+        }
+        Assert.Single(r.Errors);
+        Assert.Equal(0, r.CompletedItems);
+        Assert.Equal(original, File.ReadAllBytes(target));
+        Assert.Equal(new[] { "big.bin" }, NamesIn(dest));
+        Assert.True(File.Exists(big));
+    }
+
+    [Fact]
+    public void Overwrite_SmallFile_WriteFailure_ThenSuccess_LeavesNoTemp()
+    {
+        using var tmp = new TempDir();
+        string src = tmp.File("s/small.txt", "new-content");
+        string dest = tmp.Dir("dest");
+        string target = Path.Combine(dest, "small.txt");
+        byte[] original = Encoding.UTF8.GetBytes("old-content");
+        File.WriteAllBytes(target, original);
+
+        var svc = new OperationService(new FakeRecycleBin());
+        OperationService.CopyWriteHookForTest = written => throw new IOException("쓰기 실패(테스트).");
+        try
+        {
+            var failed = svc.Run(new OperationRequest(OperationKind.Copy, new[] { src }, dest), Always(ConflictAction.Overwrite), null, CancellationToken.None);
+            Assert.Single(failed.Errors);
+            Assert.Equal(original, File.ReadAllBytes(target));
+            Assert.Equal(new[] { "small.txt" }, NamesIn(dest));
+        }
+        finally
+        {
+            OperationService.CopyWriteHookForTest = null;
+        }
+
+        var ok = svc.Run(new OperationRequest(OperationKind.Copy, new[] { src }, dest), Always(ConflictAction.Overwrite), null, CancellationToken.None);
+        Assert.Empty(ok.Errors);
+        Assert.Equal(1, ok.CompletedItems);
+        Assert.Equal("new-content", File.ReadAllText(target));
+        Assert.Equal(new[] { "small.txt" }, NamesIn(dest));
+    }
+
+    [Fact]
+    public void Overwrite_LargeExistingFile_ReplacesContentAndLeavesNoTemp()
+    {
+        using var tmp = new TempDir();
+        string src = tmp.Combine("s", "big.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(src)!);
+        byte[] content = PatternBytes(12 * 1024 * 1024 + 5);
+        File.WriteAllBytes(src, content);
+        string dest = tmp.Dir("dest");
+        string target = Path.Combine(dest, "big.bin");
+        File.WriteAllBytes(target, PatternBytes(1024));
+
+        var svc = new OperationService(new FakeRecycleBin());
+        var r = svc.Run(new OperationRequest(OperationKind.Copy, new[] { src }, dest), Always(ConflictAction.Overwrite), null, CancellationToken.None);
+        Assert.Empty(r.Errors);
+        Assert.Equal(1, r.CompletedItems);
+        Assert.Equal(content, File.ReadAllBytes(target));
+        Assert.Equal(new[] { "big.bin" }, NamesIn(dest));
+    }
+
+    [Fact]
+    public void OverwriteMove_Success_ReplacesTargetThenDeletesSource()
+    {
+        using var tmp = new TempDir();
+        string srcDir = tmp.Dir("src");
+        string src = Path.Combine(srcDir, "f.txt");
+        File.WriteAllText(src, "moved-new");
+        string dstDir = tmp.Dir("dst");
+        string target = Path.Combine(dstDir, "f.txt");
+        File.WriteAllText(target, "old");
+
+        var svc = new OperationService(new FakeRecycleBin());
+        var r = svc.RunDirectoryTreeForTest(srcDir, dstDir, isMove: true, Always(ConflictAction.Overwrite));
+        Assert.Empty(r.Errors);
+        Assert.False(r.Cancelled);
+        Assert.Equal("moved-new", File.ReadAllText(target));
+        Assert.False(File.Exists(src));
+        Assert.Equal(new[] { "f.txt" }, NamesIn(dstDir));
+    }
+
     [Fact]
     public void Overwrite_ReadOnlyTarget_Succeeds()
     {
