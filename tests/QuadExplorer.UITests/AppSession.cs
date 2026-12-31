@@ -42,6 +42,9 @@ public sealed class AppSession : IDisposable
     /// <summary>설정 파일에 미리 넣어 둘 즐겨찾기(경로, 이름). Launch 전에 Start가 채운다.</summary>
     public (string Path, string Name)[]? Favorites { get; private set; }
 
+    /// <summary>미리 넣은 즐겨찾기와 함께 저장할 FavoritesInitialized 값(기본 true = 기본 즐겨찾기를 이미 채운 것으로 간주).</summary>
+    private bool _favoritesInitialized = true;
+
     private AppSession(string name, ITestOutputHelper? output, string? searchRoot, bool useSearchRoot, Action<string>? prepareData, string[]? panelPaths, bool noHotkey)
     {
         _name = name;
@@ -93,7 +96,7 @@ public sealed class AppSession : IDisposable
 
     public static AppSession Start(string name, ITestOutputHelper? output = null, Action<string>? prepareData = null,
         string[]? panelPaths = null, bool useSearchRoot = false, string? searchRoot = null, bool noHotkey = true, Func<string, string[]>? panelPathsFromData = null,
-        Func<string, (string Path, string Name)[]>? favoritesFromData = null)
+        Func<string, (string Path, string Name)[]>? favoritesFromData = null, bool favoritesInitialized = true)
     {
         AppSession? s = null;
         Exception? last = null;
@@ -104,6 +107,7 @@ public sealed class AppSession : IDisposable
                 s = new AppSession(name, output, searchRoot, useSearchRoot, prepareData, null, noHotkey);
                 string[] paths = panelPathsFromData?.Invoke(s.Data) ?? panelPaths ?? new[] { s.Data, s.Data, s.Data, s.Data };
                 s.Favorites = favoritesFromData?.Invoke(s.Data);
+                s._favoritesInitialized = favoritesInitialized;
                 s.WriteSettings(paths);
                 s.Launch();
                 return s;
@@ -140,6 +144,7 @@ public sealed class AppSession : IDisposable
         if (Favorites != null)
         {
             settings["Favorites"] = Favorites.Select(f => new Dictionary<string, object?> { ["Path"] = f.Path, ["Name"] = f.Name }).ToList();
+            settings["FavoritesInitialized"] = _favoritesInitialized;
         }
         File.WriteAllText(Path.Combine(Profile, "settings.json"), JsonSerializer.Serialize(settings));
     }

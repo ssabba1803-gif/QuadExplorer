@@ -174,7 +174,7 @@ public class OperationAndSettingsTests
         using var tmp = new TempDir();
         var s = new SettingsService(tmp.Combine("settings.json"));
         s.Load();
-        var fav = new FavoritesService(s);
+        var fav = new FavoritesService(s, () => Array.Empty<QuickFolder>()); // 기본 즐겨찾기 없이 추가·삭제만 확인
         string dir = tmp.Dir("Projects");
         Assert.True(fav.Add(dir));
         Assert.False(fav.Add(dir + Path.DirectorySeparatorChar));
