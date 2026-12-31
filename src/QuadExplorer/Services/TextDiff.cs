@@ -260,26 +260,40 @@ public static class TextDiff
     }
 
     /// <summary>
-    /// 줄 수를 센다(줄바꿈 규칙은 <see cref="SplitLines"/>와 같다). 문자열을 나누거나 배열을 만들지 않고 세기만 하며,
-    /// <paramref name="limit"/>을 넘는 순간 멈추고 limit + 1을 돌려준다.
+    /// <see cref="SplitLines"/>와 같은 줄바꿈 규칙으로 나누되, 줄 수가 <paramref name="maxLines"/>를 넘는 순간 즉시 중단하고 null을 돌려준다.
+    /// 한도를 넘는 파일에서는 줄 배열을 끝까지 채우지 않으므로 줄 문자열의 대량 할당이 일어나지 않는다.
+    /// 한도 이하이면 줄 배열과 실제 줄 수를 돌려준다.
     /// </summary>
-    public static int CountLinesUpTo(string text, int limit)
+    public static string[]? SplitLinesUpTo(string text, int maxLines, out int lineCount)
     {
-        int lines = 0;
+        var lines = new List<string>(Math.Min(Math.Max(maxLines, 0), 4096));
         int start = 0;
         for (int i = 0; i < text.Length; i++)
         {
             char c = text[i];
             if (c == '\r' || c == '\n')
             {
-                lines++;
-                if (lines > limit) return limit + 1;
+                if (lines.Count >= maxLines)
+                {
+                    lineCount = maxLines + 1;
+                    return null;
+                }
+                lines.Add(text.Substring(start, i - start));
                 if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
                 start = i + 1;
             }
         }
-        if (start < text.Length) lines++;
-        return lines > limit ? limit + 1 : lines;
+        if (start < text.Length)
+        {
+            if (lines.Count >= maxLines)
+            {
+                lineCount = maxLines + 1;
+                return null;
+            }
+            lines.Add(text.Substring(start));
+        }
+        lineCount = lines.Count;
+        return lines.ToArray();
     }
 
     public static string[] SplitLines(string text)

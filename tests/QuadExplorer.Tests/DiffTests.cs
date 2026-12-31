@@ -132,19 +132,77 @@ public class DiffTests
     [InlineData("a\r\nb\nc\r\rd")]
     [InlineData("\r\n\r\n")]
     [InlineData("a\rb")]
-    public void CountLinesUpTo_MatchesSplitLines(string text)
+    public void SplitLinesUpTo_WithinLimit_MatchesSplitLines(string text)
     {
-        Assert.Equal(TextDiff.SplitLines(text).Length, TextDiff.CountLinesUpTo(text, int.MaxValue));
+        string[] expected = TextDiff.SplitLines(text);
+        string[]? actual = TextDiff.SplitLinesUpTo(text, int.MaxValue, out int count);
+        Assert.NotNull(actual);
+        Assert.Equal(expected, actual);
+        Assert.Equal(expected.Length, count);
     }
 
     [Fact]
-    public void CountLinesUpTo_StopsAtLimit()
+    public void SplitLinesUpTo_StopsAtLimitWithoutBuildingRest()
     {
         string text = string.Concat(Enumerable.Repeat("a\n", 50));
-        Assert.Equal(11, TextDiff.CountLinesUpTo(text, 10));
-        Assert.Equal(50, TextDiff.CountLinesUpTo(text, 50));
-        Assert.Equal(51, TextDiff.CountLinesUpTo(text + "tail", 50));
-        Assert.Equal(51, TextDiff.CountLinesUpTo(text + "tail", 51));
+        Assert.Null(TextDiff.SplitLinesUpTo(text, 10, out int over));
+        Assert.Equal(11, over);
+        Assert.NotNull(TextDiff.SplitLinesUpTo(text, 50, out int exact));
+        Assert.Equal(50, exact);
+        // 마지막 줄바꿈 뒤에 남은 글자가 하나 더 있는 경우는 한도 50에서 이미 51줄
+        Assert.Null(TextDiff.SplitLinesUpTo(text + "tail", 50, out int over2));
+        Assert.Equal(51, over2);
+        Assert.NotNull(TextDiff.SplitLinesUpTo(text + "tail", 51, out int exact2));
+        Assert.Equal(51, exact2);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\n")]
+    [InlineData("x\n")]
+    [InlineData("x")]
+    [InlineData("a\r\nb\nc\r\rd")]
+    [InlineData("\r\n\r\n")]
+    [InlineData("a\rb")]
+    public void CountFileLinesUpTo_MatchesSplitLines(string text)
+    {
+        using var tmp = new TempDir();
+        string f = tmp.File("lines.txt", text);
+        Assert.Equal(TextDiff.SplitLines(text).Length, FileDiffService.CountFileLinesUpTo(f, int.MaxValue, CancellationToken.None));
+    }
+
+    [Fact]
+    public void CountFileLinesUpTo_HandlesChunkBoundaryCrLfAndUtf16AndLimit()
+    {
+        using var tmp = new TempDir();
+        // \r 이 64KB 버퍼 끝, \n 이 다음 버퍼 첫 글자가 되도록 배치
+        string boundary = new string('a', 65535) + "\r\nb\n";
+        string fb = tmp.File("boundary.txt", boundary);
+        Assert.Equal(2, FileDiffService.CountFileLinesUpTo(fb, int.MaxValue, CancellationToken.None));
+        Assert.Equal(2, TextDiff.SplitLines(boundary).Length);
+
+        string fu = tmp.Combine("utf16.txt");
+        File.WriteAllText(fu, "a\r\nb\nc", Encoding.Unicode);
+        Assert.Equal(3, FileDiffService.CountFileLinesUpTo(fu, int.MaxValue, CancellationToken.None));
+
+        string f50 = tmp.File("fifty.txt", string.Concat(Enumerable.Repeat("a\n", 50)));
+        Assert.Equal(11, FileDiffService.CountFileLinesUpTo(f50, 10, CancellationToken.None));
+        Assert.Equal(50, FileDiffService.CountFileLinesUpTo(f50, 50, CancellationToken.None));
+    }
+
+    [Fact]
+    public void FileDiff_CancelledToken_StillThrows()
+    {
+        using var tmp = new TempDir();
+        string l = tmp.File("l.txt", "a\nb\n");
+        string r = tmp.File("r.txt", "a\nB\n");
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => FileDiffService.Load(l, r, cts.Token));
+
+        string over = tmp.File("over.txt", string.Concat(Enumerable.Repeat("a\n", FileDiffService.MaxTextLines + 1)));
+        Assert.ThrowsAny<OperationCanceledException>(() => FileDiffService.Load(over, r, cts.Token));
+        Assert.ThrowsAny<OperationCanceledException>(() => FileDiffService.CountFileLinesUpTo(over, FileDiffService.MaxTextLines, cts.Token));
     }
 
     [Fact]
