@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -121,6 +122,96 @@ public class DiffTests
         Assert.Equal(new[] { "a", "b", "c", "" , "d" }, TextDiff.SplitLines("a\r\nb\nc\r\rd"));
         Assert.Empty(TextDiff.SplitLines(""));
         Assert.Equal(new[] { "x" }, TextDiff.SplitLines("x\n"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\n")]
+    [InlineData("x\n")]
+    [InlineData("x")]
+    [InlineData("a\r\nb\nc\r\rd")]
+    [InlineData("\r\n\r\n")]
+    [InlineData("a\rb")]
+    public void CountLinesUpTo_MatchesSplitLines(string text)
+    {
+        Assert.Equal(TextDiff.SplitLines(text).Length, TextDiff.CountLinesUpTo(text, int.MaxValue));
+    }
+
+    [Fact]
+    public void CountLinesUpTo_StopsAtLimit()
+    {
+        string text = string.Concat(Enumerable.Repeat("a\n", 50));
+        Assert.Equal(11, TextDiff.CountLinesUpTo(text, 10));
+        Assert.Equal(50, TextDiff.CountLinesUpTo(text, 50));
+        Assert.Equal(51, TextDiff.CountLinesUpTo(text + "tail", 50));
+        Assert.Equal(51, TextDiff.CountLinesUpTo(text + "tail", 51));
+    }
+
+    [Fact]
+    public void FileDiff_OverLineLimit_RejectedBeforeDiff()
+    {
+        using var tmp = new TempDir();
+        int over = FileDiffService.MaxTextLines + 1;
+        // 줄마다 내용이 달라 Myers로 넘어갔다면 매우 오래 걸릴 입력. 20MB 한도보다는 훨씬 작다.
+        string left = tmp.File("left.txt", string.Concat(Enumerable.Repeat("a\n", over)));
+        string right = tmp.File("right.txt", string.Concat(Enumerable.Repeat("b\n", over)));
+        Assert.True(new FileInfo(left).Length < FileDiffService.MaxTextBytes);
+        Assert.True(new FileInfo(right).Length < FileDiffService.MaxTextBytes);
+
+        var sw = Stopwatch.StartNew();
+        FileDiffDocument doc = FileDiffService.Load(left, right, CancellationToken.None);
+        sw.Stop();
+
+        Assert.True(doc.TooManyLines);
+        Assert.False(doc.IsBinary);
+        Assert.Empty(doc.Lines);
+        Assert.Equal(0, doc.DifferenceCount);
+        Assert.Contains("줄이 너무 많아", doc.Message);
+        Assert.Contains(FileDiffService.MaxTextLines.ToString("N0"), doc.Message);
+        Assert.True(sw.ElapsedMilliseconds < 5000, $"조기 중단이 아니라 diff를 시도한 것으로 보임: {sw.ElapsedMilliseconds}ms");
+    }
+
+    [Fact]
+    public void FileDiff_OneSideOverLineLimit_Rejected()
+    {
+        using var tmp = new TempDir();
+        string small = tmp.File("small.txt", "a\nb\n");
+        string big = tmp.File("big.txt", string.Concat(Enumerable.Repeat("a\n", FileDiffService.MaxTextLines + 5)));
+
+        FileDiffDocument doc = FileDiffService.Load(big, small, CancellationToken.None);
+        Assert.True(doc.TooManyLines);
+        Assert.Empty(doc.Lines);
+        Assert.Contains("줄이 너무 많아", doc.Message);
+
+        FileDiffDocument doc2 = FileDiffService.Load(small, big, CancellationToken.None);
+        Assert.True(doc2.TooManyLines);
+        Assert.Empty(doc2.Lines);
+    }
+
+    [Fact]
+    public void FileDiff_AtLineLimit_ComparesNormally()
+    {
+        using var tmp = new TempDir();
+        int n = FileDiffService.MaxTextLines;
+        var a = new StringBuilder();
+        var b = new StringBuilder();
+        for (int i = 0; i < n; i++)
+        {
+            string line = $"line {i}\n";
+            a.Append(line);
+            b.Append(i == n - 1 ? "line LAST\n" : line);
+        }
+        string left = tmp.File("left.txt", a.ToString());
+        string right = tmp.File("right.txt", b.ToString());
+
+        FileDiffDocument doc = FileDiffService.Load(left, right, CancellationToken.None);
+
+        Assert.False(doc.TooManyLines);
+        Assert.False(doc.IsBinary);
+        Assert.Equal(n, doc.Lines.Count);
+        Assert.Equal(1, doc.DifferenceCount);
+        Assert.Equal(DiffLineKind.Changed, doc.Lines[n - 1].Kind);
+        Assert.Equal("line LAST", doc.Lines[n - 1].RightText);
     }
 
     [Fact]

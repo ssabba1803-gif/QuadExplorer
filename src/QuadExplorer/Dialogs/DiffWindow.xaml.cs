@@ -49,7 +49,7 @@ public partial class DiffWindow : Window
             ShowMessage("파일을 비교할 수 없습니다: " + PathUtil.DescribeError(ex));
             return;
         }
-        if (doc.IsBinary)
+        if (doc.IsBinary || doc.TooManyLines)
         {
             SummaryText.Text = doc.Message;
             ShowMessage(doc.Message ?? string.Empty);
