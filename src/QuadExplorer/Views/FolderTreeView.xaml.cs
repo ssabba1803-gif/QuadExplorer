@@ -18,6 +18,8 @@ namespace QuadExplorer.Views;
 public partial class FolderTreeView : UserControl
 {
     private readonly ObservableCollection<TreeNode> _roots = new();
+    private const string DesktopGlyph = "\uE7F4";
+    private const string DownloadsGlyph = "\uE896";
 
     public FolderTreeView()
     {
@@ -34,9 +36,21 @@ public partial class FolderTreeView : UserControl
 
     public async void LoadDrives()
     {
-        List<DriveEntry> drives = await Task.Run(FileSystemService.GetDrives);
+        // 빠른 접근(바탕 화면·다운로드)과 드라이브 목록은 레지스트리·디스크를 읽으므로 백그라운드에서 구한다.
+        (IReadOnlyList<QuickFolder> quick, List<DriveEntry> drives) = await Task.Run(() =>
+        {
+            IReadOnlyList<QuickFolder> q = ShellFolders.GetQuickFolders();
+            List<DriveEntry> d = FileSystemService.GetDrives();
+            return (q, d);
+        });
         var expanded = _roots.Where(r => r.IsExpanded).Select(r => r.FullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
         _roots.Clear();
+        foreach (QuickFolder q in quick)
+        {
+            var node = new TreeNode(q.Label, q.Path, 0, false, q.Label == ShellFolders.DesktopLabel ? DesktopGlyph : DownloadsGlyph);
+            _roots.Add(node);
+            if (expanded.Contains(q.Path)) node.IsExpanded = true;
+        }
         foreach (DriveEntry d in drives)
         {
             var node = new TreeNode(d.Label, d.Root, 0, true);

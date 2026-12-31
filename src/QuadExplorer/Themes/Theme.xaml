@@ -51,6 +51,41 @@
     <SolidColorBrush x:Key="DiffIntralineBrush" Color="#6B5520" />
     <SolidColorBrush x:Key="DiffEmptyBrush" Color="#242529" />
 
+    <!-- ===== 파일 아이콘(심플 벡터): 엑셀 = 초록 둥근 사각형 + 흰 X, 파워포인트 = 코랄 둥근 사각형 + 흰 P ===== -->
+    <DrawingImage x:Key="ExcelIconImage">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#1E9E57">
+                    <GeometryDrawing.Geometry>
+                        <RectangleGeometry Rect="1,1,14,14" RadiusX="2.8" RadiusY="2.8" />
+                    </GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Geometry="M 5.1,5.1 L 10.9,10.9 M 10.9,5.1 L 5.1,10.9">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="White" Thickness="2" StartLineCap="Round" EndLineCap="Round" />
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <DrawingImage x:Key="PowerPointIconImage">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#E0653F">
+                    <GeometryDrawing.Geometry>
+                        <RectangleGeometry Rect="1,1,14,14" RadiusX="2.8" RadiusY="2.8" />
+                    </GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Geometry="M 5.1,11.4 L 5.1,4.6 M 5.2,4.9 L 8.0,4.9 A 2.6,2.6 0 0 1 8.0,10.1 L 5.2,10.1">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="White" Thickness="2" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" />
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
     <!-- ===== 크기·글꼴 ===== -->
     <FontFamily x:Key="UiFont">Segoe UI, Malgun Gothic</FontFamily>
     <FontFamily x:Key="IconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
@@ -165,6 +200,53 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource PressedBrush}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 즐겨찾기 칩: 이름 버튼과 1·2·3·4 패널 이동 버튼을 한 덩어리로 묶는다 -->
+    <Style x:Key="FavoriteChipBorder" TargetType="Border">
+        <Setter Property="Background" Value="{StaticResource InputBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Margin" Value="1,2" />
+        <Setter Property="VerticalAlignment" Value="Stretch" />
+    </Style>
+
+    <Style x:Key="FavoriteNameButton" TargetType="Button" BasedOn="{StaticResource ChipButton}">
+        <Setter Property="Margin" Value="0" />
+        <Setter Property="Padding" Value="7,0" />
+        <Setter Property="MaxWidth" Value="170" />
+    </Style>
+
+    <Style x:Key="FavoritePanelButton" TargetType="Button">
+        <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Width" Value="15" />
+        <Setter Property="Height" Value="18" />
+        <Setter Property="MinWidth" Value="15" />
+        <Setter Property="FontSize" Value="10" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="3">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource SelectionBrush}" />
+                            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource PressedBrush}" />

@@ -13,6 +13,7 @@ public sealed class TreeNode : INotifyPropertyChanged
     private bool _isExpanded;
     private bool _isSelected;
     private string _name;
+    private readonly string? _glyph;
 
     private TreeNode()
     {
@@ -21,12 +22,13 @@ public sealed class TreeNode : INotifyPropertyChanged
         IsDummy = true;
     }
 
-    public TreeNode(string name, string fullPath, int depth, bool isDrive)
+    public TreeNode(string name, string fullPath, int depth, bool isDrive, string? glyph = null)
     {
         _name = name;
         FullPath = fullPath;
         Depth = depth;
         IsDrive = isDrive;
+        _glyph = glyph;
         Children.Add(DummyNode);
     }
 
@@ -47,7 +49,8 @@ public sealed class TreeNode : INotifyPropertyChanged
     public bool IsDummy { get; }
     public bool IsLoaded { get; set; }
     public bool IsLoading { get; set; }
-    public string Glyph => IsDrive ? "\uEDA2" : "\uE8B7";
+    /// <summary>아이콘 글꼴 문자. 지정하지 않으면 드라이브는 디스크, 폴더는 폴더 아이콘.</summary>
+    public string Glyph => _glyph ?? (IsDrive ? "\uEDA2" : "\uE8B7");
     public Thickness Indent => new(Depth * 12 + 2, 0, 0, 0);
     public ObservableCollection<TreeNode> Children { get; } = new();
 

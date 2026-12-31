@@ -927,4 +927,95 @@ public sealed class UiTests
             Poll.Until(() => s.Names(1).Contains("findme_corrupt.txt"), AppSession.Long, "복구 후 검색: " + string.Join(",", s.Names(1)));
         }, "corrupt");
     }
+
+    // 23. 즐겨찾기 옆 1·2·3·4 버튼(원하는 패널에서 열기) + 폴더 트리 빠른 접근(바탕 화면·다운로드)
+    [SkippableFact]
+    public void T23_Favorites_PanelButtons_And_QuickFolders()
+    {
+        using var s = AppSession.Start("favpanel", _out, d =>
+        {
+            foreach (string n in new[] { "p1", "p2", "p3", "p4", "favA", "favB" }) Touch(Path.Combine(d, n, n + ".txt"));
+        }, panelPathsFromData: d => Dirs(d, "p1", "p2", "p3", "p4"),
+            favoritesFromData: d => new[] { (Path.Combine(d, "favA"), "favA"), (Path.Combine(d, "favB"), "favB") });
+        Run(s, () =>
+        {
+            string favA = Path.Combine(s.Data, "favA");
+            string favB = Path.Combine(s.Data, "favB");
+
+            AutomationElement ByName(string name) =>
+                Poll.Value(() => s.Main.FindFirstDescendant(s.Cf.ByName(name)), AppSession.Short)
+                ?? throw new InvalidOperationException($"'{name}' 없음");
+
+            // 즐겨찾기마다 옆에 1·2·3·4 버튼이 하나씩 있다.
+            for (int i = 1; i <= 4; i++) Assert.NotNull(ByName($"favA {i}번 패널에서 열기"));
+
+            // favA 옆의 3번 버튼 → 패널 3만 favA로 바뀐다.
+            ByName("favA 3번 패널에서 열기").AsButton().Invoke();
+            Poll.Until(() => AppSession.PathEq(s.Location(3), favA), AppSession.Long, "패널 3 → favA: " + s.Location(3));
+            s.WaitRow(3, "favA.txt");
+            foreach (int i in new[] { 1, 2, 4 })
+                Assert.True(AppSession.PathEq(s.Location(i), Path.Combine(s.Data, "p" + i)), $"패널 {i}: {s.Location(i)}");
+
+            // 방금 누른 3번 패널이 활성 패널이 된다: 이름 칩을 누르면 활성 패널(3)에서 favB가 열린다(기존 동작).
+            ByName("favB 즐겨찾기").AsButton().Invoke();
+            Poll.Until(() => AppSession.PathEq(s.Location(3), favB), AppSession.Long, "활성 패널(3) → favB: " + s.Location(3));
+            s.WaitRow(3, "favB.txt");
+            Assert.True(AppSession.PathEq(s.Location(1), Path.Combine(s.Data, "p1")), "패널 1은 그대로: " + s.Location(1));
+
+            // favA 옆의 1번 버튼 → 패널 1이 favA로 바뀌고 패널 3은 favB 그대로.
+            ByName("favA 1번 패널에서 열기").AsButton().Invoke();
+            Poll.Until(() => AppSession.PathEq(s.Location(1), favA), AppSession.Long, "패널 1 → favA: " + s.Location(1));
+            s.WaitRow(1, "favA.txt");
+            Assert.True(AppSession.PathEq(s.Location(3), favB), "패널 3은 favB 그대로: " + s.Location(3));
+
+            // 폴더 트리 맨 위 빠른 접근: 실제로 존재하는 표준 폴더만 붙고, 누르면 활성 패널에서 열린다.
+            // (활성 패널을 따라 트리가 깊은 경로로 스크롤되어 있으므로 노드를 먼저 보이게 스크롤한다.
+            //  가상화된 트리에서는 화면 밖 노드의 위치를 믿을 수 없다.)
+            AutomationElement QuickNode(string label)
+            {
+                AutomationElement? el = Poll.Value(() => s.Main.FindFirstDescendant(s.Cf.ByControlType(ControlType.TreeItem).And(s.Cf.ByName(label))), AppSession.Short);
+                if (el == null) throw new InvalidOperationException($"트리 노드 '{label}' 없음");
+                if (el.Patterns.ScrollItem.IsSupported)
+                {
+                    el.Patterns.ScrollItem.Pattern.ScrollIntoView();
+                    Thread.Sleep(300);
+                    el = Poll.Value(() => s.Main.FindFirstDescendant(s.Cf.ByControlType(ControlType.TreeItem).And(s.Cf.ByName(label))), AppSession.Short) ?? el;
+                }
+                else
+                {
+                    // ScrollItem을 지원하지 않으면 포커스로 컨테이너를 실현·스크롤한다.
+                    try { el.Focus(); } catch (Exception) { }
+                    Thread.Sleep(300);
+                    el = Poll.Value(() => s.Main.FindFirstDescendant(s.Cf.ByControlType(ControlType.TreeItem).And(s.Cf.ByName(label))), AppSession.Short) ?? el;
+                }
+                return el;
+            }
+            (string Label, string Path)[] quick =
+            {
+                ("바탕 화면", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)),
+                ("다운로드", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")),
+            };
+            foreach ((string label, string path) in quick)
+            {
+                _out.WriteLine($"빠른 접근 확인: {label} = {path} (exists={Directory.Exists(path)})");
+                if (!Directory.Exists(path)) continue;
+                AutomationElement node = QuickNode(label);
+                s.Foreground();
+                s.Click(node);
+                try
+                {
+                    Poll.Until(() => AppSession.PathEq(s.Location(1), path), AppSession.Short, $"트리 '{label}' → 패널 1");
+                }
+                catch (TimeoutException)
+                {
+                    // 스크롤 직후 클릭이 빗나갔을 수 있으므로 한 번 더 누른다.
+                    _out.WriteLine($"트리 '{label}' 다시 클릭");
+                    node = QuickNode(label);
+                    s.Foreground();
+                    s.Click(node);
+                    Poll.Until(() => AppSession.PathEq(s.Location(1), path), AppSession.Long, $"트리 '{label}' → 패널 1: {s.Location(1)}");
+                }
+            }
+        }, "favpanel");
+    }
 }

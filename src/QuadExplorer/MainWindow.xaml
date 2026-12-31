@@ -37,13 +37,35 @@
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Button Style="{StaticResource ChipButton}" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnFavoriteClick"
-                                            MouseRightButtonUp="OnFavoriteRightClick" Tag="{Binding}" ToolTip="{Binding Path}">
+                                    <Border Style="{StaticResource FavoriteChipBorder}" Tag="{Binding}" MouseRightButtonUp="OnFavoriteRightClick"
+                                            WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="{Binding Path}">
                                         <StackPanel Orientation="Horizontal">
-                                            <TextBlock Text="&#xE8B7;" FontFamily="{StaticResource IconFont}" FontSize="11" Foreground="{StaticResource FolderIconBrush}" VerticalAlignment="Center" Margin="0,0,5,0" />
-                                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                            <!-- 이름을 누르면 활성 패널에서 열린다(기존 동작). -->
+                                            <Button Style="{StaticResource FavoriteNameButton}" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnFavoriteClick" Tag="{Binding}"
+                                                    ToolTip="{Binding Path}" AutomationProperties.Name="{Binding Name, StringFormat='{}{0} 즐겨찾기'}">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="&#xE8B7;" FontFamily="{StaticResource IconFont}" FontSize="11" Foreground="{StaticResource FolderIconBrush}" VerticalAlignment="Center" Margin="0,0,5,0" />
+                                                    <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Button>
+                                            <!-- 옆의 1·2·3·4: 클릭 한 번으로 그 번호의 패널에서 이 즐겨찾기를 연다. -->
+                                            <Rectangle Width="1" Fill="{StaticResource LineBrush}" Margin="0,4" />
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,3,0">
+                                                <Button Style="{StaticResource FavoritePanelButton}" Content="1" Tag="1"
+                                                        WindowChrome.IsHitTestVisibleInChrome="True" Click="OnFavoritePanelClick"
+                                                        ToolTip="1번 패널에서 열기" AutomationProperties.Name="{Binding Name, StringFormat='{}{0} 1번 패널에서 열기'}" />
+                                                <Button Style="{StaticResource FavoritePanelButton}" Content="2" Tag="2"
+                                                        WindowChrome.IsHitTestVisibleInChrome="True" Click="OnFavoritePanelClick"
+                                                        ToolTip="2번 패널에서 열기" AutomationProperties.Name="{Binding Name, StringFormat='{}{0} 2번 패널에서 열기'}" />
+                                                <Button Style="{StaticResource FavoritePanelButton}" Content="3" Tag="3"
+                                                        WindowChrome.IsHitTestVisibleInChrome="True" Click="OnFavoritePanelClick"
+                                                        ToolTip="3번 패널에서 열기" AutomationProperties.Name="{Binding Name, StringFormat='{}{0} 3번 패널에서 열기'}" />
+                                                <Button Style="{StaticResource FavoritePanelButton}" Content="4" Tag="4"
+                                                        WindowChrome.IsHitTestVisibleInChrome="True" Click="OnFavoritePanelClick"
+                                                        ToolTip="4번 패널에서 열기" AutomationProperties.Name="{Binding Name, StringFormat='{}{0} 4번 패널에서 열기'}" />
+                                            </StackPanel>
                                         </StackPanel>
-                                    </Button>
+                                    </Border>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
