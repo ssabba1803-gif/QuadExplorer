@@ -65,6 +65,8 @@ public partial class ExplorerPanel : UserControl
     private ScrollViewer? _scrollViewer;
     private bool _suppressSelectionEvent;
     private long? _freeBytes;
+    /// <summary>지금 목록을 읽고 있는 폴더(최신 로드). 감시 새로고침이 다른 폴더로의 이동을 끊지 않게 하는 데 쓴다.</summary>
+    private string? _activeLoadPath;
 
     // 드래그 상태
     private Point _dragStart;
@@ -80,7 +82,10 @@ public partial class ExplorerPanel : UserControl
         _refreshDebounce.Tick += async (_, _) =>
         {
             _refreshDebounce.Stop();
-            if (!IsSearchMode) await ReloadFolderAsync(silent: true);
+            if (IsSearchMode) return;
+            // 다른 폴더로 이동하는 중이면 감시 새로고침이 그 이동을 취소하지 않게 건너뛴다.
+            if (_activeLoadPath != null && CurrentFolder != null && !PathUtil.PathEquals(_activeLoadPath, CurrentFolder)) return;
+            await ReloadFolderAsync(silent: true);
         };
         _loadingIndicator = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
         _loadingIndicator.Tick += (_, _) =>
@@ -183,6 +188,7 @@ public partial class ExplorerPanel : UserControl
         _loadCts?.Cancel();
         var cts = new CancellationTokenSource();
         _loadCts = cts;
+        _activeLoadPath = path;
         if (!silent) _loadingIndicator.Start();
         DirectoryListing listing;
         try
@@ -211,6 +217,7 @@ public partial class ExplorerPanel : UserControl
                 _loadingIndicator.Stop();
                 LoadingText.Text = string.Empty;
                 _freeBytes = null;
+                _activeLoadPath = null;
             }
         }
         if (version != _loadVersion) return false;
@@ -550,9 +557,12 @@ public partial class ExplorerPanel : UserControl
                 if (parent != null) await NavigateAsync(parent, Path.GetFileName(target));
                 return;
             }
+            int versionBefore = _loadVersion;
             if (!await NavigateAsync(target))
             {
-                MessageDialog.Info(OwnerWindow, "경로 이동", "폴더를 찾을 수 없거나 열 수 없습니다.", target);
+                // 그 사이 다른 이동(다음 입력·자동 새로고침)이 시작되어 취소된 것이면 오류 창을 띄우지 않는다.
+                if (_loadVersion == versionBefore + 1)
+                    MessageDialog.Info(OwnerWindow, "경로 이동", "폴더를 찾을 수 없거나 열 수 없습니다.", target);
             }
         }
         else if (e.Key == Key.Escape)
