@@ -218,6 +218,84 @@ public class RedTeamTests
         Assert.True(Directory.Exists(root), "정션 대상(root)이 지워짐!");
     }
 
+    // ---------------- 재분석 지점 루트(심볼릭 링크·정션) 복사·이동 ----------------
+
+    private static bool TryCreateDirLink(string linkPath, string targetPath)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+            return true;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+        {
+            return false; // 링크를 만들 권한이 없는 환경
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReparseRoot_DirectoryTreePath_IsRejectedAndKeepsTargetFiles(bool isMove)
+    {
+        using var tmp = new TempDir();
+        string target = tmp.Dir("target");
+        tmp.File("target/keep.txt", "KEEP");
+        tmp.File("target/inner/more.txt", "MORE");
+        string link = tmp.Combine("link");
+        if (!TryCreateDirLink(link, target)) return;
+
+        string dst = tmp.Combine("out", "link");
+        var svc = new OperationService(new FakeRecycleBin());
+        // 다른 볼륨 이동(복사)과 같은 폴더 트리 경로를 직접 실행한다.
+        var r = svc.RunDirectoryTreeForTest(link, dst, isMove, Always(ConflictAction.Skip));
+
+        Assert.Contains(r.Errors, e => e.Message.Contains("재분석 지점"));
+        Assert.True(File.Exists(Path.Combine(target, "keep.txt")), "링크 대상 파일이 삭제됨!");
+        Assert.True(File.Exists(Path.Combine(target, "inner", "more.txt")), "링크 대상 파일이 삭제됨!");
+        Assert.False(Directory.Exists(dst), "링크 안 내용이 대상으로 복사되면 안 됨");
+        Assert.True(Directory.Exists(link), "링크 자체가 사라지면 안 됨");
+        Assert.Equal(0, r.CompletedItems);
+    }
+
+    [Fact]
+    public void Move_ReparseRoot_MergeIntoExistingFolder_IsRejectedAndKeepsTargetFiles()
+    {
+        using var tmp = new TempDir();
+        string target = tmp.Dir("target");
+        tmp.File("target/keep.txt", "KEEP");
+        string link = tmp.Combine("link");
+        if (!TryCreateDirLink(link, target)) return;
+        tmp.File("dest/link/existing.txt", "EXIST");
+
+        var svc = new OperationService(new FakeRecycleBin());
+        var r = svc.Run(new OperationRequest(OperationKind.Move, new[] { link }, tmp.Combine("dest")), Always(ConflictAction.Skip), null, CancellationToken.None);
+
+        Assert.Contains(r.Errors, e => e.Message.Contains("재분석 지점"));
+        Assert.True(File.Exists(Path.Combine(target, "keep.txt")), "링크 대상 파일이 삭제됨!");
+        Assert.True(Directory.Exists(link), "링크 자체가 사라지면 안 됨");
+        Assert.False(File.Exists(tmp.Combine("dest", "link", "keep.txt")), "링크 안 파일이 옮겨지면 안 됨");
+        Assert.True(File.Exists(tmp.Combine("dest", "link", "existing.txt")));
+    }
+
+    [Fact]
+    public void Move_ReparseRoot_SameVolumeRename_MovesLinkAndKeepsTargetFiles()
+    {
+        using var tmp = new TempDir();
+        string target = tmp.Dir("target");
+        tmp.File("target/keep.txt", "KEEP");
+        string link = tmp.Combine("link");
+        if (!TryCreateDirLink(link, target)) return;
+
+        var svc = new OperationService(new FakeRecycleBin());
+        var r = svc.Run(new OperationRequest(OperationKind.Move, new[] { link }, tmp.Dir("dest")), Always(ConflictAction.Skip), null, CancellationToken.None);
+
+        Assert.Empty(r.Errors);
+        Assert.True(File.Exists(Path.Combine(target, "keep.txt")), "링크 대상 파일이 삭제됨!");
+        Assert.False(Directory.Exists(link), "링크가 원래 자리에 남아 있음");
+        Assert.True(Directory.Exists(tmp.Combine("dest", "link")), "이동한 링크가 대상 폴더에 있어야 함");
+    }
+
     [Fact]
     public void Indexer_AccessDeniedFolder_IsSkippedAndRecorded_Windows()
     {

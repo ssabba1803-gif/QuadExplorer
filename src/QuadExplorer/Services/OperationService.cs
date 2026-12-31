@@ -81,6 +81,8 @@ public sealed class WindowsRecycleBin : IRecycleBin
 public sealed class OperationService
 {
     private const int LargeFileThreshold = 8 * 1024 * 1024;
+    private const string ReparseRootCopyMessage = "링크(재분석 지점) 폴더는 복사하거나 이동할 수 없습니다. 링크 안의 원본 파일을 보호하기 위해 작업하지 않았습니다.";
+    private const string ReparseRootMergeMessage = "링크(재분석 지점) 폴더는 다른 폴더에 병합할 수 없습니다. 링크 안의 원본 파일을 보호하기 위해 작업하지 않았습니다.";
 
     /// <summary>진행률 보고 최소 간격(ms). 테스트에서 0으로 낮춰 취소 시점을 결정적으로 만든다.</summary>
     internal static int ReportIntervalMs = 100;
@@ -214,8 +216,21 @@ public sealed class OperationService
         }
     }
 
+    /// <summary>폴더 자체가 재분석 지점(심볼릭 링크·정션)인지. 링크 안으로 들어가면 대상 파일을 건드릴 수 있으므로 루트 판별에 쓴다.</summary>
+    private static bool IsReparsePoint(string path)
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+        catch (Exception) { return false; }
+    }
+
     private static void CountTree(string root, State st)
     {
+        if (IsReparsePoint(root))
+        {
+            // 링크 루트는 내부를 따라 세지 않는다(실제 처리 단계에서 거부된다).
+            st.TotalItems++;
+            return;
+        }
         var stack = new Stack<string>();
         stack.Push(root);
         while (stack.Count > 0)
@@ -319,9 +334,17 @@ public sealed class OperationService
         {
             if (Directory.Exists(target))
             {
-                // 같은 이름 폴더가 있으면 병합(하위 파일별로 충돌 확인)
-                MergeMoveDirectory(st, src, target);
-                st.Result.CreatedPaths.Add(target);
+                if (IsReparsePoint(src))
+                {
+                    // 링크 루트를 기존 폴더에 병합하면 링크 대상을 따라가 안의 파일을 옮겨버린다.
+                    st.Error(src, ReparseRootMergeMessage);
+                }
+                else
+                {
+                    // 같은 이름 폴더가 있으면 병합(하위 파일별로 충돌 확인)
+                    MergeMoveDirectory(st, src, target);
+                    st.Result.CreatedPaths.Add(target);
+                }
             }
             else if (File.Exists(target))
             {
@@ -350,6 +373,11 @@ public sealed class OperationService
 
     private void MergeMoveDirectory(State st, string srcRoot, string destRoot)
     {
+        if (IsReparsePoint(srcRoot))
+        {
+            st.Error(srcRoot, ReparseRootMergeMessage);
+            return;
+        }
         var stack = new Stack<(string src, string dst)>();
         stack.Push((srcRoot, destRoot));
         var emptied = new List<string>();
@@ -597,6 +625,12 @@ public sealed class OperationService
     /// <summary>폴더 트리 복사(반복 순회). isMove면 성공한 파일만 원본에서 삭제하고 빈 폴더를 정리한다.</summary>
     private bool CopyDirectoryTree(State st, string srcRoot, string dstRoot, bool isMove)
     {
+        if (IsReparsePoint(srcRoot))
+        {
+            // 링크 루트의 내부를 열거하면 링크 대상 안의 파일을 복사·삭제하게 된다. 링크 자체는 건드리지 않고 거부한다.
+            st.Error(srcRoot, ReparseRootCopyMessage);
+            return false;
+        }
         if (File.Exists(dstRoot))
         {
             st.Error(srcRoot, "같은 이름의 파일이 대상에 있어 폴더를 만들 수 없습니다.");
@@ -679,6 +713,35 @@ public sealed class OperationService
             }
         }
         return any;
+    }
+
+    /// <summary>
+    /// 테스트용 진입점: 실제 볼륨이 하나뿐인 환경에서도 다른 볼륨 이동과 같은 폴더 트리 복사/이동 경로를 직접 실행한다.
+    /// 재분석 지점 루트 보호 회귀 테스트에 쓴다.
+    /// </summary>
+    internal OperationResult RunDirectoryTreeForTest(string srcRoot, string dstRoot, bool isMove,
+        Func<ConflictInfo, Task<ConflictDecision>> resolveConflict)
+    {
+        var st = new State
+        {
+            Request = new OperationRequest(isMove ? OperationKind.Move : OperationKind.Copy, new[] { srcRoot }, Path.GetDirectoryName(dstRoot) ?? string.Empty),
+            Resolve = resolveConflict,
+            Ct = CancellationToken.None,
+        };
+        try
+        {
+            if (CopyDirectoryTree(st, PathUtil.ToIo(srcRoot), PathUtil.ToIo(dstRoot), isMove)) st.Result.CreatedPaths.Add(dstRoot);
+        }
+        catch (OperationCanceledException)
+        {
+            st.Result.Cancelled = true;
+        }
+        catch (Exception ex)
+        {
+            st.Error(dstRoot, ex);
+        }
+        for (int i = 0; i < st.Result.CreatedPaths.Count; i++) st.Result.CreatedPaths[i] = PathUtil.FromIo(st.Result.CreatedPaths[i]);
+        return st.Result;
     }
 
     // ---------------- 삭제 ----------------
