@@ -34,6 +34,12 @@ public sealed class SettingsService
 
     public AppSettings Current { get; private set; } = new();
 
+    /// <summary>설정 저장 실패 시 발생. 앱이 종료되지 않도록 예외를 밖으로 던지지 않는 대신 이 콜백·<see cref="LastSaveError"/>로 알린다.</summary>
+    public event Action<Exception>? SaveFailed;
+
+    /// <summary>마지막 저장 실패 원인(성공하면 null).</summary>
+    public Exception? LastSaveError { get; private set; }
+
     /// <summary>설정 로드. 파일이 없거나 손상되면 기본값을 쓰고 손상 파일은 .bad로 보관한다.</summary>
     public AppSettings Load()
     {
@@ -65,21 +71,42 @@ public sealed class SettingsService
         }
     }
 
-    public void Save()
+    /// <summary>설정을 저장한다. 성공하면 true, 실패하면 false를 돌려주고 <see cref="LastSaveError"/>와 <see cref="SaveFailed"/>로 알린다(예외를 던지지 않음).</summary>
+    public bool Save()
     {
-        lock (_gate)
+        string? tmp = null;
+        try
         {
-            try
+            lock (_gate)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-                string tmp = FilePath + ".tmp";
+                LastSaveError = null;
+                string dir = Path.GetDirectoryName(FilePath)!;
+                Directory.CreateDirectory(dir);
+                // 고정 settings.json.tmp를 쓰면 동시에 저장하는 두 호출이 서로의 임시 파일을 지우거나 반쯤 쓴 파일을 옮길 수 있다.
+                // 프로세스 ID·GUID가 들어간 고유 임시 파일(.quad-settings-*.tmp)에 쓰고 원자적으로 교체한다.
+                tmp = TempFileCleanup.NewTempPath(dir, "settings");
                 File.WriteAllText(tmp, JsonSerializer.Serialize(Current, JsonOptions));
                 File.Move(tmp, FilePath, true);
             }
-            catch (Exception)
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // 설정 저장 실패로 앱이 종료되면 안 되므로 예외는 삼키되, LastSaveError·SaveFailed로 노출한다.
+            LastSaveError = ex;
+            if (tmp != null)
             {
-                // 설정 저장 실패로 앱이 종료되면 안 된다.
+                try
+                {
+                    if (File.Exists(tmp)) File.Delete(tmp);
+                }
+                catch (Exception)
+                {
+                    // 정리 실패가 원래 저장 오류를 가리지 않게 한다(오래된 임시 파일은 시작 시 정리된다).
+                }
             }
+            try { SaveFailed?.Invoke(ex); } catch (Exception) { }
+            return false;
         }
     }
 

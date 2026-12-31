@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -57,6 +58,7 @@ public sealed class OperationRunner
         }
 
         OperationResult result;
+        var stopwatch = Stopwatch.StartNew();
         try
         {
             result = await _service.RunAsync(request, Resolve, progress, cts.Token);
@@ -72,6 +74,8 @@ public sealed class OperationRunner
             progressWindow?.Finish();
             cts.Dispose();
         }
+        stopwatch.Stop();
+        result.Elapsed = stopwatch.Elapsed;
 
         if (result.Errors.Count > 0)
         {

@@ -12,6 +12,8 @@ public sealed class AppServices : IDisposable
     {
         Settings = new SettingsService();
         Settings.Load();
+        // 설정 저장 실패는 삼키지 않고 오류 로그(error.log)에 남긴다. UI에서는 SettingsService.LastSaveError로도 읽을 수 있다.
+        Settings.SaveFailed += App.Log;
         Favorites = new FavoritesService(Settings);
         FileSystem = new FileSystemService { ShowHidden = Settings.Current.ShowHidden };
         Operations = new OperationService();

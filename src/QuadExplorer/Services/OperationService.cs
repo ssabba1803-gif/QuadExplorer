@@ -60,6 +60,8 @@ public sealed class OperationResult
     public bool Cancelled { get; internal set; }
     public int CompletedItems { get; internal set; }
     public int SkippedItems { get; internal set; }
+    /// <summary>작업 실행에 걸린 시간(OperationRunner가 측정). 완료 토스트 요약에 쓴다.</summary>
+    public TimeSpan Elapsed { get; internal set; }
     /// <summary>새로 만들어진 최상위 대상 경로(붙여넣은 항목 선택용).</summary>
     public List<string> CreatedPaths { get; } = new();
 }
@@ -182,6 +184,8 @@ public sealed class OperationService
             return;
         }
         bool isMove = st.Request.Kind == OperationKind.Move;
+        // 이전에 강제 종료되며 대상 폴더에 남은 24시간 이상 된 .quad-*.tmp를 먼저 정리한다(비동기 작업 안, 오류 무시).
+        TempFileCleanup.CleanupStale(dest, TempFileCleanup.DefaultMaxAge);
 
         // 진행률 계산용 사전 집계(같은 볼륨 이동은 이름 변경만 하므로 항목 수만 센다)
         foreach (string src in st.Request.Sources)
@@ -481,10 +485,14 @@ public sealed class OperationService
 
     private static ConflictDecision AskConflict(State st, string src, string target)
     {
+        // 대화상자를 기다리기 전에 취소됐으면 묻지 않고, 기다리는 동안 취소됐으면 선택을 버리고 취소로 끝낸다.
+        st.Ct.ThrowIfCancellationRequested();
         var s = new FileInfo(src);
         var d = new FileInfo(target);
         var info = new ConflictInfo(src, target, SafeLen(s), SafeTime(s), SafeLen(d), SafeTime(d));
-        return st.Resolve(info).GetAwaiter().GetResult();
+        ConflictDecision decision = st.Resolve(info).GetAwaiter().GetResult();
+        st.Ct.ThrowIfCancellationRequested();
+        return decision;
     }
 
     private static long? SafeLen(FileInfo f)
@@ -578,8 +586,7 @@ public sealed class OperationService
         // 기존 대상을 직접 열어 덮어쓰면 취소·쓰기 실패 시 기존 내용이 잘리거나 사라진다.
         // 대상과 같은 폴더의 임시 파일에 끝까지 쓰고 flush·길이 검증까지 마친 뒤에만
         // 원자적 이름 바꾸기로 대상을 교체한다. 실패·취소 시에는 임시 파일만 지우고 기존 대상은 그대로 둔다.
-        string temp = Path.Combine(Path.GetDirectoryName(dst) ?? string.Empty,
-            ".quad-" + Guid.NewGuid().ToString("N").Substring(0, 16) + ".tmp");
+        string temp = TempFileCleanup.NewTempPath(Path.GetDirectoryName(dst) ?? string.Empty);
         bool committed = false;
         try
         {

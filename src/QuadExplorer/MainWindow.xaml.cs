@@ -35,6 +35,7 @@ public partial class MainWindow : Window
     private readonly ExplorerPanel[] _panels;
     private readonly DispatcherTimer _searchDebounce;
     private readonly DispatcherTimer _statusRevert;
+    private readonly DispatcherTimer _toastTimer;
     private readonly DispatcherTimer _deviceDebounce;
     private readonly DispatcherTimer _treeFollow;
     private readonly CompareController _compare;
@@ -85,6 +86,13 @@ public partial class MainWindow : Window
             _statusRevert.Stop();
             _transientMessage = null;
             UpdateIndexStatus(_s.Indexing.Status, _s.Indexing.StatusDetail);
+        };
+        // 작업 완료 요약 토스트는 3초 뒤 사라진다.
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer.Stop();
+            OperationToast.Visibility = Visibility.Collapsed;
         };
         _deviceDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
         _deviceDebounce.Tick += (_, _) =>
@@ -696,6 +704,16 @@ public partial class MainWindow : Window
             if (panel.CurrentFolder != null && !panel.IsSearchMode && dirs.Contains(PathUtil.Normalize(panel.CurrentFolder)))
                 _ = panel.ReloadFolderAsync(true);
         }
+        ShowOperationToast(CompletionSummary.Format(req, result, result.Elapsed));
+    }
+
+    /// <summary>작업 완료 요약(예: "복사 12개 · 실패 0 · 3.2초")을 화면 아래 가운데에 3초 동안 보여 준다.</summary>
+    private void ShowOperationToast(string message)
+    {
+        OperationToastText.Text = message;
+        OperationToast.Visibility = Visibility.Visible;
+        _toastTimer.Stop();
+        _toastTimer.Start();
     }
 
     // ---------------- 설정 메뉴 ----------------
@@ -863,6 +881,7 @@ public partial class MainWindow : Window
         try
         {
             _compare.Stop();
+            _toastTimer.Stop();
             foreach (ExplorerPanel p in _panels) p.Shutdown();
             if (_hotkeyRegistered) NativeMethods.UnregisterHotKey(_hwnd, HotkeyId);
             _hotkeyRegistered = false;
