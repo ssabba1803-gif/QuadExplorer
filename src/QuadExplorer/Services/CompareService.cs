@@ -359,10 +359,14 @@ public static class FileDiffService
         AfterSizeCheckHookForTest?.Invoke(leftPath);
         // 크기 검사 뒤 파일이 커졌을 수 있다(TOCTOU). 스트림에서 한도+1바이트까지만 읽고 넘으면 즉시 멈춰
         // 메모리를 더 쓰지 않고 바이너리/크기 요약으로 전환한다.
+        // 왼쪽이 한도를 넘으면 오른쪽을 한도+1바이트까지 버퍼링하지 않고 바로 요약으로 간다(요약 비교는 스트리밍).
         byte[]? lb = ReadAllShared(leftPath, MaxTextBytes, out long lRead, ct);
+        if (lb == null)
+            return BinaryOrSizeSummary(leftPath, rightPath, binary: false, Math.Max(lf.Length, lRead), rf.Length, ct);
+        ct.ThrowIfCancellationRequested();
         byte[]? rb = ReadAllShared(rightPath, MaxTextBytes, out long rRead, ct);
         ct.ThrowIfCancellationRequested();
-        if (lb == null || rb == null)
+        if (rb == null)
             return BinaryOrSizeSummary(leftPath, rightPath, binary: false, Math.Max(lf.Length, lRead), Math.Max(rf.Length, rRead), ct);
         string lt = EncodingDetector.Decode(lb, lb.Length, out string lEnc);
         string rt = EncodingDetector.Decode(rb, rb.Length, out string rEnc);
@@ -481,6 +485,9 @@ public static class FileDiffService
         return lines;
     }
 
+    /// <summary>테스트용 훅: <see cref="ReadAllShared"/>가 파일을 열기 전에 호출된다(어느 파일을 버퍼링했는지 확인용).</summary>
+    internal static Action<string>? ReadAllSharedHookForTest;
+
     /// <summary>
     /// 다른 프로그램이 쓰는 중인 파일(로그 등)도 읽을 수 있게 공유 모드로 읽는다.
     /// 단일 스트림에서 <paramref name="maxBytes"/> + 1바이트까지만 읽고, 넘으면 즉시 멈추고 null을 돌려준다(더 읽지 않음).
@@ -488,6 +495,7 @@ public static class FileDiffService
     internal static byte[]? ReadAllShared(string path, long maxBytes, out long totalRead, CancellationToken ct = default)
     {
         if (maxBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        ReadAllSharedHookForTest?.Invoke(path);
         totalRead = 0;
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan);
         long initial = 0;
