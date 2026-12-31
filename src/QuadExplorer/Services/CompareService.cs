@@ -362,28 +362,23 @@ public static class FileDiffService
             };
         }
 
+        // 1차 검사: 전체 파일을 읽어 byte[]·문자열·줄 배열을 만들기 전에 스트림으로 줄 수를 세고, 한도를 넘는 즉시 읽기를 멈춘다.
+        // 줄은 최소 1바이트(줄바꿈)를 쓰므로 파일 크기가 한도 이하이면 줄 수가 한도를 넘을 수 없어 세지 않는다( null ).
+        int? lFileLines = lf.Length > MaxTextLines ? CountFileLinesUpTo(leftPath, MaxTextLines, ct) : null;
+        int? rFileLines = rf.Length > MaxTextLines ? CountFileLinesUpTo(rightPath, MaxTextLines, ct) : null;
+        if (lFileLines > MaxTextLines || rFileLines > MaxTextLines)
+            return TooManyLines(leftPath, rightPath, lFileLines, rFileLines, string.Empty, string.Empty);
+
         byte[] lb = ReadAllShared(leftPath);
         byte[] rb = ReadAllShared(rightPath);
         ct.ThrowIfCancellationRequested();
         string lt = EncodingDetector.Decode(lb, lb.Length, out string lEnc);
         string rt = EncodingDetector.Decode(rb, rb.Length, out string rEnc);
-        int lLineCount = TextDiff.CountLinesUpTo(lt, MaxTextLines);
-        int rLineCount = TextDiff.CountLinesUpTo(rt, MaxTextLines);
-        if (lLineCount > MaxTextLines || rLineCount > MaxTextLines)
-        {
-            static string Count(int n) => n > MaxTextLines ? $"{MaxTextLines + 1:N0}줄 이상" : $"{n:N0}줄";
-            return new FileDiffDocument
-            {
-                LeftPath = PathUtil.FromIo(leftPath),
-                RightPath = PathUtil.FromIo(rightPath),
-                LeftEncoding = lEnc,
-                RightEncoding = rEnc,
-                TooManyLines = true,
-                Message = $"줄이 너무 많아 텍스트 비교를 하지 않았습니다(왼쪽 {Count(lLineCount)}, 오른쪽 {Count(rLineCount)}, 텍스트 비교 한도 {MaxTextLines:N0}줄): 전체 diff를 계산하지 않았습니다.",
-            };
-        }
-        string[] la = TextDiff.SplitLines(lt);
-        string[] ra = TextDiff.SplitLines(rt);
+        // 2차 방어: 줄을 나누는 도중에 한도를 넘는 즉시 그만두고 줄 배열을 끝까지 만들지 않는다.
+        string[]? la = TextDiff.SplitLinesUpTo(lt, MaxTextLines, out int lLineCount);
+        string[]? ra = TextDiff.SplitLinesUpTo(rt, MaxTextLines, out int rLineCount);
+        if (la == null || ra == null)
+            return TooManyLines(leftPath, rightPath, lLineCount, rLineCount, lEnc, rEnc);
         List<Edit> edits = TextDiff.DiffLines(la, ra, ct);
         List<DiffLine> lines = TextDiff.BuildSideBySide(la, ra, edits);
         int diffBlocks = 0;
@@ -404,6 +399,74 @@ public static class FileDiffService
             DifferenceCount = diffBlocks,
             Message = diffBlocks == 0 ? (lb.AsSpan().SequenceEqual(rb) ? "두 파일이 같습니다." : "텍스트 내용은 같습니다(인코딩 또는 줄바꿈 차이).") : null,
         };
+    }
+
+    private static FileDiffDocument TooManyLines(string leftPath, string rightPath, int? lLines, int? rLines, string lEnc, string rEnc)
+    {
+        static string Count(int? n) => n == null ? "한도 이하" : n > MaxTextLines ? $"{MaxTextLines + 1:N0}줄 이상" : $"{n.Value:N0}줄";
+        return new FileDiffDocument
+        {
+            LeftPath = PathUtil.FromIo(leftPath),
+            RightPath = PathUtil.FromIo(rightPath),
+            LeftEncoding = lEnc,
+            RightEncoding = rEnc,
+            TooManyLines = true,
+            Message = $"줄이 너무 많아 텍스트 비교를 하지 않았습니다(왼쪽 {Count(lLines)}, 오른쪽 {Count(rLines)}, 텍스트 비교 한도 {MaxTextLines:N0}줄): 전체 diff를 계산하지 않았습니다.",
+        };
+    }
+
+    /// <summary>
+    /// 파일을 64KB 버퍼로 조금씩 읽으며 <see cref="TextDiff.SplitLines"/>와 같은 줄바꿈 규칙으로 줄 수를 센다.
+    /// <paramref name="limit"/>을 넘는 순간 읽기를 멈추고 limit + 1을 돌려준다. 전체 byte[]·문자열·줄 배열을 만들지 않는다.
+    /// BOM이 있으면 StreamReader가 UTF-16 등으로 자동 전환하고, BOM이 없으면 UTF-8/CP949 모두 ASCII 줄바꿈 바이트가 그대로 개행 문자로 온다.
+    /// </summary>
+    public static int CountFileLinesUpTo(string path, int limit, CancellationToken ct = default)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan);
+        using var reader = new StreamReader(fs, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: true, bufferSize: 65536);
+        char[] buf = new char[65536];
+        int lines = 0;
+        bool prevCr = false;
+        bool any = false;
+        bool lastWasNewline = false;
+        int n;
+        while ((n = reader.Read(buf, 0, buf.Length)) > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            any = true;
+            for (int i = 0; i < n; i++)
+            {
+                char c = buf[i];
+                if (c == '\n')
+                {
+                    if (!prevCr)
+                    {
+                        lines++;
+                        if (lines > limit) return limit + 1;
+                    }
+                    prevCr = false;
+                    lastWasNewline = true;
+                }
+                else if (c == '\r')
+                {
+                    lines++;
+                    if (lines > limit) return limit + 1;
+                    prevCr = true;
+                    lastWasNewline = true;
+                }
+                else
+                {
+                    prevCr = false;
+                    lastWasNewline = false;
+                }
+            }
+        }
+        if (any && !lastWasNewline)
+        {
+            lines++;
+            if (lines > limit) return limit + 1;
+        }
+        return lines;
     }
 
     /// <summary>다른 프로그램이 쓰는 중인 파일(로그 등)도 읽을 수 있게 공유 모드로 전부 읽는다.</summary>
