@@ -184,7 +184,7 @@ public sealed class OperationService
             return;
         }
         bool isMove = st.Request.Kind == OperationKind.Move;
-        // 이전에 강제 종료되며 대상 폴더에 남은 24시간 이상 된 .quad-*.tmp를 먼저 정리한다(비동기 작업 안, 오류 무시).
+        // 이전에 강제 종료되며 대상 폴더에 남은 24시간 이상 된 앱 임시 파일(.quad-<pid>-<guid>.tmp, 레거시 .quad-<guid16>.tmp)을 먼저 정리한다(비동기 작업 안, 오류 무시).
         TempFileCleanup.CleanupStale(dest, TempFileCleanup.DefaultMaxAge);
 
         // 진행률 계산용 사전 집계(같은 볼륨 이동은 이름 변경만 하므로 항목 수만 센다)

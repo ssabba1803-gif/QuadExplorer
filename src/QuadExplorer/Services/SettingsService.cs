@@ -74,40 +74,44 @@ public sealed class SettingsService
     /// <summary>설정을 저장한다. 성공하면 true, 실패하면 false를 돌려주고 <see cref="LastSaveError"/>와 <see cref="SaveFailed"/>로 알린다(예외를 던지지 않음).</summary>
     public bool Save()
     {
-        string? tmp = null;
-        try
+        Exception? failure = null;
+        lock (_gate)
         {
-            lock (_gate)
+            string? tmp = null;
+            try
             {
+                // LastSaveError 읽기·쓰기는 모두 이 lock 안에서 한다(동시 저장 시 성공/실패 결과가 뒤바뀌지 않게).
                 LastSaveError = null;
                 string dir = Path.GetDirectoryName(FilePath)!;
                 Directory.CreateDirectory(dir);
                 // 고정 settings.json.tmp를 쓰면 동시에 저장하는 두 호출이 서로의 임시 파일을 지우거나 반쯤 쓴 파일을 옮길 수 있다.
                 // 프로세스 ID·GUID가 들어간 고유 임시 파일(.quad-settings-*.tmp)에 쓰고 원자적으로 교체한다.
-                tmp = TempFileCleanup.NewTempPath(dir, "settings");
+                tmp = TempFileCleanup.NewTempPath(dir, TempFileCleanup.SettingsTag);
                 File.WriteAllText(tmp, JsonSerializer.Serialize(Current, JsonOptions));
                 File.Move(tmp, FilePath, true);
+                return true;
             }
-            return true;
-        }
-        catch (Exception ex)
-        {
-            // 설정 저장 실패로 앱이 종료되면 안 되므로 예외는 삼키되, LastSaveError·SaveFailed로 노출한다.
-            LastSaveError = ex;
-            if (tmp != null)
+            catch (Exception ex)
             {
-                try
+                // 설정 저장 실패로 앱이 종료되면 안 되므로 예외는 삼키되, LastSaveError·SaveFailed로 노출한다.
+                LastSaveError = ex;
+                failure = ex;
+                if (tmp != null)
                 {
-                    if (File.Exists(tmp)) File.Delete(tmp);
-                }
-                catch (Exception)
-                {
-                    // 정리 실패가 원래 저장 오류를 가리지 않게 한다(오래된 임시 파일은 시작 시 정리된다).
+                    try
+                    {
+                        if (File.Exists(tmp)) File.Delete(tmp);
+                    }
+                    catch (Exception)
+                    {
+                        // 정리 실패가 원래 저장 오류를 가리지 않게 한다(오래된 임시 파일은 시작 시 정리된다).
+                    }
                 }
             }
-            try { SaveFailed?.Invoke(ex); } catch (Exception) { }
-            return false;
         }
+        // 이벤트는 lock 밖에서 부른다(구독자가 다시 Save를 불러도 막히지 않게).
+        try { SaveFailed?.Invoke(failure!); } catch (Exception) { }
+        return false;
     }
 
     /// <summary>모든 설정을 기본값으로 되돌리고 저장한다.</summary>

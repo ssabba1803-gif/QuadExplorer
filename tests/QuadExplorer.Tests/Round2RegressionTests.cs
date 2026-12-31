@@ -12,6 +12,7 @@ using Xunit;
 namespace QuadExplorer.Tests;
 
 /// <summary>공통 안정성 수정(C-1·C-2·C-5 + 대소문자 폴더 rename 롤백 + 완료 요약 토스트) 회귀 테스트.</summary>
+[Collection("FileDiffServiceHooks")]
 public class Round2RegressionTests
 {
     private sealed class FakeRecycleBin : IRecycleBin
@@ -186,13 +187,13 @@ public class Round2RegressionTests
         DateTime old = now.AddHours(-25);
         DateTime fresh = now.AddHours(-1);
 
-        string oldQuad = tmp.File(".quad-old-1.tmp", "x");
-        string oldSettings = tmp.File(".quad-settings-1-abc.tmp", "x");
-        string freshQuad = tmp.File(".quad-fresh-1.tmp", "x");
+        string oldQuad = tmp.File(".quad-1234-0123456789abcdef0123456789abcdef.tmp", "x");
+        string oldSettings = tmp.File(".quad-settings-1234-0123456789abcdef0123456789abcdef.tmp", "x");
+        string freshQuad = tmp.File(".quad-5678-fedcba9876543210fedcba9876543210.tmp", "x");
         string oldOther = tmp.File("other.tmp", "x");
-        string oldWrongExt = tmp.File(".quad-old.txt", "x");
+        string oldWrongExt = tmp.File(".quad-1234-0123456789abcdef0123456789abcdef.txt", "x");
         string sub = tmp.Dir("sub");
-        string oldNested = tmp.File("sub/.quad-nested.tmp", "x");
+        string oldNested = tmp.File("sub/.quad-1234-0123456789abcdef0123456789abcdef.tmp", "x");
         File.SetLastWriteTimeUtc(oldQuad, old);
         File.SetLastWriteTimeUtc(oldSettings, old);
         File.SetLastWriteTimeUtc(freshQuad, fresh);
@@ -219,8 +220,8 @@ public class Round2RegressionTests
         using var tmp = new TempDir();
         string src = tmp.File("s/a.txt", "A");
         string dest = tmp.Dir("dest");
-        string stale = tmp.File("dest/.quad-stale.tmp", "stale");
-        string fresh = tmp.File("dest/.quad-fresh.tmp", "fresh");
+        string stale = tmp.File("dest/.quad-1234-0123456789abcdef0123456789abcdef.tmp", "stale");
+        string fresh = tmp.File("dest/.quad-5678-fedcba9876543210fedcba9876543210.tmp", "fresh");
         File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-30));
 
         var svc = new OperationService(new FakeRecycleBin());
