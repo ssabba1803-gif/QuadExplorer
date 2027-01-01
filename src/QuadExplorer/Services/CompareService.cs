@@ -58,23 +58,19 @@ public static class CompareService
 {
     public static readonly CompareLimits DefaultLimits = new();
 
-    /// <summary>이름(대소문자 무시)으로 맞춰 정렬한 행 목록. 폴더 먼저, 자연 정렬. 같은 이름이라도 파일/폴더가 다르면 별도 행.</summary>
+    /// <summary>
+    /// 이름으로 맞춰 정렬한 행 목록. 폴더 먼저, 자연 정렬. 같은 이름이라도 파일/폴더가 다르면 별도 행.
+    /// 정확히 같은 이름을 먼저 맞추고, 남은 항목은 대소문자 무시 이름이 양쪽 모두에서 유일할 때만 맞춘다.
+    /// 대소문자만 다른 이름이 한쪽에 여러 개 있으면(대소문자 구별 파일시스템) 짝짓지 않고 각각 남겨
+    /// 항목이 누락되거나 다른 항목과 잘못 짝지어지지 않게 한다.
+    /// </summary>
     public static List<CompareRow> Align(IEnumerable<FileItem> left, IEnumerable<FileItem> right)
     {
-        static string Key(FileItem f) => (f.IsDirectory ? "D|" : "F|") + f.Name.ToLowerInvariant();
-        var l = new Dictionary<string, FileItem>(StringComparer.Ordinal);
-        foreach (FileItem f in left) if (!f.IsPlaceholder) l.TryAdd(Key(f), f);
-        var r = new Dictionary<string, FileItem>(StringComparer.Ordinal);
-        foreach (FileItem f in right) if (!f.IsPlaceholder) r.TryAdd(Key(f), f);
-        var keys = new HashSet<string>(l.Keys, StringComparer.Ordinal);
-        keys.UnionWith(r.Keys);
-        var rows = new List<CompareRow>(keys.Count);
-        foreach (string k in keys)
-        {
-            l.TryGetValue(k, out FileItem? li);
-            r.TryGetValue(k, out FileItem? ri);
+        List<FileItem> l = left.Where(f => !f.IsPlaceholder).ToList();
+        List<FileItem> r = right.Where(f => !f.IsPlaceholder).ToList();
+        var rows = new List<CompareRow>(Math.Max(l.Count, r.Count));
+        foreach (var (li, ri) in MatchEntries(l, r, f => f.IsDirectory, f => f.Name))
             rows.Add(new CompareRow(li, ri));
-        }
         rows.Sort((x, y) =>
         {
             if (x.IsDirectory != y.IsDirectory) return x.IsDirectory ? -1 : 1;
@@ -82,6 +78,71 @@ public static class CompareService
             return c != 0 ? c : string.CompareOrdinal(x.Name, y.Name);
         });
         return rows;
+    }
+
+    private static string EntryKey(bool isDirectory, string name, bool ignoreCase) =>
+        (isDirectory ? "D|" : "F|") + (ignoreCase ? name.ToLowerInvariant() : name);
+
+    /// <summary>
+    /// 두 목록을 이름으로 짝짓는다. 1단계로 대소문자까지 정확히 같은 이름을 맞추고,
+    /// 2단계로 남은 항목끼리 대소문자 무시 이름이 양쪽 모두에서 정확히 1개일 때만 맞춘다.
+    /// 짝이 없는 항목은 반대쪽 null로 돌려준다(누락 없음).
+    /// </summary>
+    private static List<(T? left, T? right)> MatchEntries<T>(IReadOnlyList<T> left, IReadOnlyList<T> right,
+        Func<T, bool> isDirectory, Func<T, string> name) where T : class
+    {
+        var pairs = new List<(T?, T?)>(Math.Max(left.Count, right.Count));
+        var rightExact = new Dictionary<string, Queue<T>>(StringComparer.Ordinal);
+        foreach (T item in right)
+        {
+            string k = EntryKey(isDirectory(item), name(item), ignoreCase: false);
+            if (!rightExact.TryGetValue(k, out Queue<T>? q)) rightExact[k] = q = new Queue<T>();
+            q.Enqueue(item);
+        }
+        var leftRest = new List<T>();
+        foreach (T item in left)
+        {
+            string k = EntryKey(isDirectory(item), name(item), ignoreCase: false);
+            if (rightExact.TryGetValue(k, out Queue<T>? q) && q.Count > 0) pairs.Add((item, q.Dequeue()));
+            else leftRest.Add(item);
+        }
+        var rightRest = new List<T>();
+        foreach (Queue<T> q in rightExact.Values)
+        {
+            while (q.Count > 0) rightRest.Add(q.Dequeue());
+        }
+
+        var leftCi = new Dictionary<string, List<T>>(StringComparer.Ordinal);
+        foreach (T item in leftRest)
+        {
+            string k = EntryKey(isDirectory(item), name(item), ignoreCase: true);
+            if (!leftCi.TryGetValue(k, out List<T>? g)) leftCi[k] = g = new List<T>();
+            g.Add(item);
+        }
+        var rightCi = new Dictionary<string, List<T>>(StringComparer.Ordinal);
+        foreach (T item in rightRest)
+        {
+            string k = EntryKey(isDirectory(item), name(item), ignoreCase: true);
+            if (!rightCi.TryGetValue(k, out List<T>? g)) rightCi[k] = g = new List<T>();
+            g.Add(item);
+        }
+        foreach (var kv in leftCi)
+        {
+            if (rightCi.TryGetValue(kv.Key, out List<T>? rg) && kv.Value.Count == 1 && rg.Count == 1)
+            {
+                pairs.Add((kv.Value[0], rg[0]));
+                rightCi.Remove(kv.Key);
+            }
+            else
+            {
+                foreach (T item in kv.Value) pairs.Add((item, null));
+            }
+        }
+        foreach (List<T> g in rightCi.Values)
+        {
+            foreach (T item in g) pairs.Add((null, item));
+        }
+        return pairs;
     }
 
     /// <summary>행의 1차 분류(파일은 크기/날짜로, 폴더 쌍은 Pending, 내용 비교가 필요한 파일은 Pending).</summary>
@@ -148,6 +209,9 @@ public static class CompareService
     /// <summary>바이트 단위 비교(스트리밍, 취소 가능). 첫 번째 다른 위치를 돌려준다(같으면 -1).</summary>
     public static ContentCompareResult CompareContent(string leftPath, string rightPath, CancellationToken ct)
     {
+        // 표시 경로(260자 초과 가능)를 그대로 넘겨도 Windows Win32 경로 한도에 걸리지 않게 IO 경로로 변환한다.
+        leftPath = PathUtil.ToIo(leftPath);
+        rightPath = PathUtil.ToIo(rightPath);
         const int buf = 256 * 1024;
         using var a = new FileStream(leftPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, buf, FileOptions.SequentialScan);
         using var b = new FileStream(rightPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, buf, FileOptions.SequentialScan);
@@ -187,6 +251,9 @@ public static class CompareService
     public static CompareStatus CompareFolderTrees(string left, string right, CompareMethod method, CancellationToken ct, CompareLimits? limits = null)
     {
         limits ??= DefaultLimits;
+        // 표시 경로가 260자를 넘어도 디렉터리 열거가 실패하지 않도록 진입부에서 IO 경로로 바꾼다.
+        left = PathUtil.ToIo(left);
+        right = PathUtil.ToIo(right);
         var options = new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = 0, RecurseSubdirectories = false };
         var stack = new Stack<(string l, string r)>();
         stack.Push((left, right));
@@ -197,7 +264,7 @@ public static class CompareService
         {
             ct.ThrowIfCancellationRequested();
             var (ld, rd) = stack.Pop();
-            Dictionary<string, FileSystemInfo> lm, rm;
+            List<FileSystemInfo> lm, rm;
             try
             {
                 lm = List(ld, options);
@@ -209,16 +276,34 @@ public static class CompareService
                 continue;
             }
             if (lm.Count != rm.Count) return CompareStatus.Different;
-            foreach (var (key, li) in lm)
+            foreach (var (li, ri) in MatchEntries(lm, rm, IsDirectoryEntry, f => f.Name))
             {
                 ct.ThrowIfCancellationRequested();
                 if (++seen > limits.MaxEntriesPerFolder) return CompareStatus.Unknown;
-                if (!rm.TryGetValue(key, out FileSystemInfo? ri)) return CompareStatus.Different;
-                bool lDir = (li.Attributes & FileAttributes.Directory) != 0;
+                if (li == null || ri == null) return CompareStatus.Different;
+                bool lDir = IsDirectoryEntry(li);
+                if (lDir != IsDirectoryEntry(ri)) return CompareStatus.Different;
                 if (lDir)
                 {
-                    if ((li.Attributes & FileAttributes.ReparsePoint) == 0 && (ri.Attributes & FileAttributes.ReparsePoint) == 0)
+                    bool lLink = (li.Attributes & FileAttributes.ReparsePoint) != 0;
+                    bool rLink = (ri.Attributes & FileAttributes.ReparsePoint) != 0;
+                    if (!lLink && !rLink)
+                    {
                         stack.Push((li.FullName, ri.FullName));
+                    }
+                    else if (lLink != rLink)
+                    {
+                        // 한쪽만 링크 폴더다. 링크를 따라가지 않으므로 내용이 같은지 확인할 수 없다 → 같음으로 판정하지 않는다.
+                        unknown = true;
+                    }
+                    else
+                    {
+                        // 양쪽 모두 링크 폴더: 내용을 따라 읽지 않고 링크 대상만 비교한다.
+                        string? lt = LinkTargetPath(li);
+                        string? rt = LinkTargetPath(ri);
+                        if (lt == null || rt == null) unknown = true;
+                        else if (!string.Equals(lt, rt, StringComparison.OrdinalIgnoreCase)) return CompareStatus.Different;
+                    }
                     continue;
                 }
                 long ls = ((FileInfo)li).Length, rs = ((FileInfo)ri).Length;
@@ -249,15 +334,37 @@ public static class CompareService
         return unknown ? CompareStatus.Unknown : CompareStatus.Same;
     }
 
-    private static Dictionary<string, FileSystemInfo> List(string dir, EnumerationOptions options)
+    private static bool IsDirectoryEntry(FileSystemInfo f) => (f.Attributes & FileAttributes.Directory) != 0;
+
+    /// <summary>링크 자체가 가리키는 대상의 정규화한 전체 경로(대상이 없어도 읽는다). 읽을 수 없으면 null.</summary>
+    private static string? LinkTargetPath(FileSystemInfo fsi)
     {
-        var map = new Dictionary<string, FileSystemInfo>(StringComparer.Ordinal);
-        foreach (FileSystemInfo fsi in new DirectoryInfo(dir).EnumerateFileSystemInfos("*", options))
+        string? target = null;
+        try { target = fsi.LinkTarget; }
+        catch (Exception) { }
+        if (string.IsNullOrEmpty(target)) return null;
+        try
         {
-            bool isDir = (fsi.Attributes & FileAttributes.Directory) != 0;
-            map.TryAdd((isDir ? "D|" : "F|") + fsi.Name.ToLowerInvariant(), fsi);
+            if (!Path.IsPathFullyQualified(target))
+            {
+                string? dir = Path.GetDirectoryName(fsi.FullName);
+                if (!string.IsNullOrEmpty(dir)) target = Path.Combine(dir, target);
+            }
+            return Path.GetFullPath(target).TrimEnd(PathUtil.Sep, Path.AltDirectorySeparatorChar);
         }
-        return map;
+        catch (Exception)
+        {
+            return target;
+        }
+    }
+
+    private static List<FileSystemInfo> List(string dir, EnumerationOptions options)
+    {
+        // 대소문자만 다른 이름이 함께 있어도 항목이 사라지지 않도록 사전 키 대신 목록으로 돌려준다(짝짓기는 MatchEntries).
+        var list = new List<FileSystemInfo>();
+        foreach (FileSystemInfo fsi in new DirectoryInfo(PathUtil.ToIo(dir)).EnumerateFileSystemInfos("*", options))
+            list.Add(fsi);
+        return list;
     }
 }
 

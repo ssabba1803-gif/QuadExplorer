@@ -776,7 +776,7 @@ public sealed class OperationService
             st.Report(path, true);
             try
             {
-                if (!File.Exists(path) && !Directory.Exists(path))
+                if (!File.Exists(path) && !Directory.Exists(path) && !TryGetLinkAttributes(path, out _))
                 {
                     st.Error(path, "항목을 찾을 수 없습니다.");
                 }
@@ -810,6 +810,16 @@ public sealed class OperationService
             st.Ct.ThrowIfCancellationRequested();
             try
             {
+                // 링크(재분석 지점)는 정상·끊어진 것 모두 링크 자체만 지운다. 링크 대상 안에는 들어가지 않는다.
+                // 대상이 사라진 끊어진 링크는 File.Exists·Directory.Exists가 모두 false라 따로 찾아야 한다.
+                if (TryGetLinkAttributes(src, out FileAttributes linkAttrs))
+                {
+                    st.Report(src);
+                    DeleteLinkItself(src, linkAttrs);
+                    st.Result.CompletedItems++;
+                    st.DoneItems++;
+                    continue;
+                }
                 if (File.Exists(src))
                 {
                     st.Report(src);
@@ -838,6 +848,64 @@ public sealed class OperationService
         }
     }
 
+    /// <summary>
+    /// 링크(재분석 지점) 여부와 속성을 돌려준다. 대상이 없는 끊어진 심볼릭 링크도 찾는다.
+    /// File.GetAttributes가 실패하면 LinkTarget(링크 문자열)으로 판별한다.
+    /// </summary>
+    private static bool TryGetLinkAttributes(string path, out FileAttributes attrs)
+    {
+        attrs = default;
+        bool gotAttributes = false;
+        try
+        {
+            attrs = File.GetAttributes(path);
+            gotAttributes = true;
+            if ((attrs & FileAttributes.ReparsePoint) != 0) return true;
+        }
+        catch (Exception) { }
+        if (gotAttributes) return false;
+        bool isLink = false;
+        try { isLink = new FileInfo(path).LinkTarget != null; }
+        catch (Exception) { }
+        if (!isLink)
+        {
+            try { isLink = new DirectoryInfo(path).LinkTarget != null; }
+            catch (Exception) { }
+        }
+        if (!isLink) return false;
+        attrs |= FileAttributes.ReparsePoint;
+        try
+        {
+            if ((attrs & FileAttributes.Directory) == 0 && Directory.Exists(path)) attrs |= FileAttributes.Directory;
+        }
+        catch (Exception) { }
+        return true;
+    }
+
+    /// <summary>링크 자체만 제거한다(비재귀). 대상 폴더의 파일은 절대 따라가 지우지 않는다.</summary>
+    private static void DeleteLinkItself(string path, FileAttributes attrs)
+    {
+        if ((attrs & FileAttributes.Directory) != 0)
+        {
+            // Directory.Delete(nonRecursive)는 링크가 가리키는 폴더가 아니라 링크 항목만 제거한다.
+            Directory.Delete(path, false);
+            return;
+        }
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (OperatingSystem.IsWindows() && ex is UnauthorizedAccessException or IOException)
+        {
+            // 디렉터리 링크를 파일 삭제 API가 거부하면 링크 자체를 비재귀 삭제한다.
+            if (!TryGetLinkAttributes(path, out _)) throw;
+            Directory.Delete(path, false);
+        }
+    }
+
+    private static bool EntryExists(string path) =>
+        Directory.Exists(path) || File.Exists(path) || TryGetLinkAttributes(path, out _);
+
     /// <summary>반복 순회로 폴더 삭제. 재분석 지점(링크) 안으로는 들어가지 않고 링크 자체만 지운다.</summary>
     private static void DeleteTree(State st, string root)
     {
@@ -852,7 +920,7 @@ public sealed class OperationService
             bool isLink;
             try
             {
-                isLink = (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0;
+                isLink = TryGetLinkAttributes(dir, out _);
             }
             catch (Exception ex)
             {
@@ -896,16 +964,26 @@ public sealed class OperationService
         }
         for (int i = order.Count - 1; i >= 0; i--)
         {
+            string p = order[i];
             try
             {
-                var di = new DirectoryInfo(order[i]);
-                if ((di.Attributes & FileAttributes.ReadOnly) != 0) di.Attributes &= ~FileAttributes.ReadOnly;
-                di.Delete(false);
-                st.Result.CompletedItems++;
+                if (TryGetLinkAttributes(p, out FileAttributes linkAttrs))
+                {
+                    // 링크(정상·끊어진 것 모두)는 링크 자체만 제거한다.
+                    DeleteLinkItself(p, linkAttrs);
+                    st.Result.CompletedItems++;
+                }
+                else
+                {
+                    var di = new DirectoryInfo(p);
+                    if ((di.Attributes & FileAttributes.ReadOnly) != 0) di.Attributes &= ~FileAttributes.ReadOnly;
+                    di.Delete(false);
+                    st.Result.CompletedItems++;
+                }
             }
             catch (Exception ex)
             {
-                if (Directory.Exists(order[i])) st.Error(order[i], ex);
+                if (EntryExists(p)) st.Error(p, ex);
             }
             st.DoneItems++;
         }
