@@ -84,6 +84,8 @@ public sealed class OperationService
 {
     private const string ReparseRootCopyMessage = "링크(재분석 지점) 폴더는 복사하거나 이동할 수 없습니다. 링크 안의 원본 파일을 보호하기 위해 작업하지 않았습니다.";
     private const string ReparseRootMergeMessage = "링크(재분석 지점) 폴더는 다른 폴더에 병합할 수 없습니다. 링크 안의 원본 파일을 보호하기 위해 작업하지 않았습니다.";
+    private const string DestReparseMessage = "대상에 같은 이름의 링크(재분석 지점) 폴더가 있어 작업하지 않았습니다. 링크 안의 파일을 보호하기 위해 원본은 그대로 두었습니다.";
+    private const string FileLinkCopyMessage = "링크(재분석 지점) 파일은 복사하지 않았습니다.";
 
     /// <summary>진행률 보고 최소 간격(ms). 테스트에서 0으로 낮춰 취소 시점을 결정적으로 만든다.</summary>
     internal static int ReportIntervalMs = 100;
@@ -229,6 +231,21 @@ public sealed class OperationService
         catch (Exception) { return false; }
     }
 
+    /// <summary>
+    /// 경로가 재분석 지점(심볼릭 링크·정션, 끊어진 링크 포함)인지 판별한다.
+    /// 대부분 대상에 없는 경로라 예외 비용을 피하려고 존재 여부를 먼저 보고, 없을 때만 링크 문자열을 확인한다.
+    /// </summary>
+    private static bool IsReparseEntry(string path)
+    {
+        if (File.Exists(path) || Directory.Exists(path))
+        {
+            try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+            catch (Exception) { return TryGetLinkAttributes(path, out _); }
+        }
+        try { if (new FileInfo(path).LinkTarget != null) return true; } catch (Exception) { }
+        try { return new DirectoryInfo(path).LinkTarget != null; } catch (Exception) { return false; }
+    }
+
     private static void CountTree(string root, State st)
     {
         if (IsReparsePoint(root))
@@ -315,6 +332,15 @@ public sealed class OperationService
             target = PathUtil.ToIo(Path.Combine(destDir, name));
         }
 
+        if (srcIsDir && IsReparseEntry(target))
+        {
+            // 대상에 같은 이름의 심볼릭 링크·정션 폴더가 있으면 그 안으로 복사·이동하지 않는다(원본 폴더도 그대로 둔다).
+            st.Error(target, DestReparseMessage);
+            st.DoneItems++;
+            st.Report(src);
+            return;
+        }
+
         if (isMove && PathUtil.IsSameVolume(src, destDir))
         {
             MoveSameVolume(st, src, target, srcIsDir);
@@ -338,7 +364,12 @@ public sealed class OperationService
         st.Report(src);
         if (srcIsDir)
         {
-            if (Directory.Exists(target))
+            if (IsReparseEntry(target))
+            {
+                // 대상의 링크(재분석 지점) 폴더로 병합하면 링크 대상 안의 파일을 옮기고 원본 폴더까지 지우게 된다.
+                st.Error(target, DestReparseMessage);
+            }
+            else if (Directory.Exists(target))
             {
                 if (IsReparsePoint(src))
                 {
@@ -384,6 +415,11 @@ public sealed class OperationService
             st.Error(srcRoot, ReparseRootMergeMessage);
             return;
         }
+        if (IsReparseEntry(destRoot))
+        {
+            st.Error(destRoot, DestReparseMessage);
+            return;
+        }
         var stack = new Stack<(string src, string dst)>();
         stack.Push((srcRoot, destRoot));
         var emptied = new List<string>();
@@ -410,7 +446,9 @@ public sealed class OperationService
                 {
                     if ((fsi.Attributes & FileAttributes.Directory) != 0)
                     {
-                        if (Directory.Exists(dst) && (fsi.Attributes & FileAttributes.ReparsePoint) == 0)
+                        if (IsReparseEntry(dst))
+                            st.Error(dst, DestReparseMessage);
+                        else if (Directory.Exists(dst) && (fsi.Attributes & FileAttributes.ReparsePoint) == 0)
                             stack.Push((fsi.FullName, dst));
                         else if (!Directory.Exists(dst) && !File.Exists(dst))
                             Directory.Move(fsi.FullName, dst);
@@ -652,6 +690,12 @@ public sealed class OperationService
             st.Error(srcRoot, ReparseRootCopyMessage);
             return false;
         }
+        if (IsReparseEntry(dstRoot))
+        {
+            // 대상에 같은 이름의 링크(재분석 지점) 폴더가 있으면 그 안으로 들어가 복사·이동하지 않는다.
+            st.Error(dstRoot, DestReparseMessage);
+            return false;
+        }
         if (File.Exists(dstRoot))
         {
             st.Error(srcRoot, "같은 이름의 파일이 대상에 있어 폴더를 만들 수 없습니다.");
@@ -707,6 +751,13 @@ public sealed class OperationService
                         st.DoneItems++;
                         continue;
                     }
+                    if (IsReparseEntry(dst))
+                    {
+                        // 대상 쪽 같은 이름의 링크(재분석 지점) 폴더 안으로 들어가지 않는다.
+                        st.Error(dst, DestReparseMessage);
+                        st.DoneItems++;
+                        continue;
+                    }
                     if (File.Exists(dst))
                     {
                         st.Error(fsi.FullName, "같은 이름의 파일이 대상에 있습니다.");
@@ -716,6 +767,13 @@ public sealed class OperationService
                 }
                 else
                 {
+                    if ((fsi.Attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        // 파일 심볼릭 링크를 따라 읽어 링크 대상 내용을 일반 파일로 복제하지 않는다.
+                        st.Error(fsi.FullName, FileLinkCopyMessage);
+                        st.DoneItems++;
+                        continue;
+                    }
                     CopyOneFile(st, fsi.FullName, dst, isMove);
                 }
             }
